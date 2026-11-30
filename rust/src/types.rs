@@ -56,8 +56,7 @@ pub struct Notification {
     /// the user who sent a message so it can draw their avatar: an ICRC-3 map
     /// of names to [`Value`]s. Readable only by the recipient, and never shown
     /// by Internet Identity. It counts toward the capacity ceiling with every
-    /// name and value it holds, and one nesting deeper than
-    /// [`METADATA_DEPTH_LIMIT`] is refused like one over the ceiling.
+    /// name and value it holds.
     pub metadata: Option<Vec<(String, Value)>>,
 }
 
@@ -77,14 +76,6 @@ pub enum Value {
     #[n(5)]
     Map(#[n(0)] Vec<(String, Value)>),
 }
-
-/// How deep [`Notification::metadata`] may nest: a value in the map is one
-/// level, and each `Array` or `Map` it holds adds one. Eight levels hold more
-/// structure than a service worker's data for one notification needs, and keep
-/// the recursion that measures, stores and reads a value back shallow, so no
-/// metadata an app passes can exhaust the stack of the call that sends it or of
-/// the pull that reads it.
-pub const METADATA_DEPTH_LIMIT: usize = 8;
 
 /// What a channel pulls back. The rest of a [`Notification`] never leaves this
 /// canister.

@@ -35,8 +35,7 @@ module {
     /// the user who sent a message so it can draw their avatar. Readable only
     /// by the recipient, and never shown by Internet Identity. An ICRC-3 map of
     /// names to `Value`s, which counts toward the capacity ceiling with every
-    /// name and value it holds; one nesting deeper than `METADATA_DEPTH_LIMIT`
-    /// is refused like one over the ceiling.
+    /// name and value it holds.
     metadata : ?[(Text, Value)]
   };
 
@@ -49,13 +48,6 @@ module {
     #Array : [Value];
     #Map : [(Text, Value)]
   };
-
-  /// How deep a notification's `metadata` may nest: a value in the map is one
-  /// level, and each `#Array` or `#Map` it holds adds one. Eight levels hold
-  /// more structure than a service worker's data for one notification needs,
-  /// and keep the recursion that measures a value shallow, so no metadata an
-  /// app passes can exhaust the stack of the call that sends it.
-  public let METADATA_DEPTH_LIMIT : Nat = 8;
 
   /// What a channel pulls back. The rest of a `Notification` never leaves this
   /// canister.

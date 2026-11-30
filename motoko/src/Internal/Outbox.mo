@@ -81,6 +81,13 @@ module {
     var queued = 0
   };
 
+  /// How deep a notification's `metadata` may nest: a value in the map is one
+  /// level, and each `#Array` or `#Map` it holds adds one. Eight levels hold
+  /// more structure than a service worker's data for one notification needs,
+  /// and keep the recursion that measures a value shallow, so no metadata an
+  /// app passes can exhaust the stack of the call that sends it.
+  public let METADATA_DEPTH_LIMIT : Nat = 8;
+
   public func lane(urgency : ?Types.Urgency) : Nat = switch urgency {
     case (?#high) 0;
     case (null or ?#normal) 1;
@@ -103,7 +110,7 @@ module {
     now : Time.Time
   ) : ?Nat64 {
     switch (notification.metadata) {
-      case (?metadata) if (not fitsDepth(metadata, Types.METADATA_DEPTH_LIMIT)) return null;
+      case (?metadata) if (not fitsDepth(metadata, METADATA_DEPTH_LIMIT)) return null;
       case null {}
     };
 

@@ -18,8 +18,7 @@
   map of names to `Types.Value`s, so typed values and binary data need no
   encoding of the app's own. Only the recipient reads it, and Internet Identity
   never shows it. It counts toward `notification_capacity_mb` with every name
-  and value it holds, and one nesting deeper than `Types.METADATA_DEPTH_LIMIT`
-  is refused like a notification over the ceiling.
+  and value it holds.
 * Breaking change: `Types.Notification` has a new field, `metadata`, and a
   Motoko record has no defaults, so every notification an app builds needs
   `metadata = null` where it sets none.

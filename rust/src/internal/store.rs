@@ -10,8 +10,7 @@ use super::codec;
 use super::ids;
 use super::keys::{self, EntryKey};
 use crate::types::{
-    Bucket, Content, Funnel, Misconfigured, MisconfiguredSince, Notification, NotificationId,
-    Value, METADATA_DEPTH_LIMIT,
+    Bucket, Content, Funnel, Misconfigured, MisconfiguredSince, Notification, NotificationId, Value,
 };
 use candid::Principal;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
@@ -256,6 +255,14 @@ impl Storable for MetricsRow {
 /// years.
 const FUNNEL_BASE: u64 = u64::MAX - u16::MAX as u64 - 1;
 
+/// How deep a notification's metadata may nest: a value in the map is one
+/// level, and each `Array` or `Map` it holds adds one. Eight levels hold more
+/// structure than a service worker's data for one notification needs, and keep
+/// the recursion that measures, stores and reads a value back shallow, so no
+/// metadata an app passes can exhaust the stack of the call that sends it or of
+/// the pull that reads it.
+const METADATA_DEPTH_LIMIT: usize = 8;
+
 const fn funnel_row(funnel: u16) -> u64 {
     FUNNEL_BASE + funnel as u64
 }
@@ -349,7 +356,7 @@ impl Store {
 
     /// Adds a notification, or replaces the one its key already names.
     /// `None` when the capacity ceiling refused it, or its metadata nests
-    /// deeper than [`METADATA_DEPTH_LIMIT`].
+    /// deeper than `METADATA_DEPTH_LIMIT`.
     pub fn add(
         &mut self,
         recipient: Principal,

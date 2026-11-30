@@ -51,7 +51,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 pub use types::{
     Bucket, Content, Metrics, Misconfigured, MisconfiguredSince, Notification, NotificationId,
-    SenderInfo, Urgency, Value, METADATA_DEPTH_LIMIT,
+    SenderInfo, Urgency, Value,
 };
 
 /// How long sends accumulate before one call carries them. Urgency decides

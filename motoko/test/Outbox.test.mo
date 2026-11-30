@@ -103,8 +103,8 @@ do {
   };
   let o = Outbox.empty();
 
-  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT), 0, HOUR, 1_000_000, 0) != null;
-  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT + 1), 0, HOUR, 1_000_000, 0) == null
+  assert o.add(alice, nested(Outbox.METADATA_DEPTH_LIMIT), 0, HOUR, 1_000_000, 0) != null;
+  assert o.add(alice, nested(Outbox.METADATA_DEPTH_LIMIT + 1), 0, HOUR, 1_000_000, 0) == null
 };
 
 // Text that is not ASCII counts its UTF-8 bytes toward the ceiling, not its

@@ -45,8 +45,8 @@ it.
 `metadata` is for the app's own service worker: data Internet Identity never
 shows, such as the sender's id so the worker can draw their avatar. It is an
 ICRC-3 map of names to `Types.Value`s (blob, text, nat, int, array or map), counted
-toward the capacity ceiling with every name and value it holds and nesting no
-deeper than `Types.METADATA_DEPTH_LIMIT`. Only the recipient reads it back, with the content.
+toward the capacity ceiling with every name and value it holds. Only the
+recipient reads it back, with the content.
 
 Two more calls complete the surface:
 
