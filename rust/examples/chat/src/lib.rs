@@ -21,8 +21,10 @@ const CHATS_MEMORY: MemoryId = MemoryId::new(0);
 const READ_MEMORY: MemoryId = MemoryId::new(4);
 const READ_AT_MEMORY: MemoryId = MemoryId::new(6);
 
-/// Someone who read the conversation this recently is looking at it, so a new
-/// message there needs no notification.
+/// Someone whose page reported a read of the conversation this recently is
+/// looking at it, so a new message there needs no notification. It covers the
+/// 5 second report interval, the time an update call takes to land, and one
+/// late or missed report.
 const LOOKING_WINDOW_NANOS: u64 = 10_000_000_000;
 
 // The two endpoints Internet Identity calls. Nothing else to wire up.
@@ -173,6 +175,9 @@ fn post(id: &str, from: Principal, text: String) {
 /// Read state is a marker: it moves forward as they read and back when they
 /// mark something unread again. The notification is stale only once nothing in
 /// the conversation is unread.
+///
+/// The page calls this every 5 seconds while it has focus, even with nothing
+/// new to read, so the canister knows who is looking.
 #[update]
 fn mark_read(id: String, up_to: u64) {
     let caller = msg_caller();

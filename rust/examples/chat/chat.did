@@ -98,6 +98,9 @@ service : () -> {
   // Read state is a marker: it moves forward as they read and back when they
   // mark something unread again. The notification is stale only once nothing in
   // the conversation is unread.
+  // 
+  // The page calls this every 5 seconds while it has focus, even with nothing
+  // new to read, so the canister knows who is looking.
   mark_read : (text, nat64) -> ();
   messages : (text) -> (vec Message) query;
   send_direct : (principal, text) -> ();
