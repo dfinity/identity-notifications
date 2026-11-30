@@ -198,46 +198,44 @@ sequenceDiagram
     rect rgba(249,115,22,0.16)
         Push-)SW: push { anchor_number, browser_id, inbox_notification_id }
     end
-    Note over SW,App: first, before anything is shown, at most two seconds
-    loop each app notification on screen, with its own delegation
-        rect rgba(34,197,94,0.16)
-            SW->>App: _internet_identity_notification_content(its id)
-            App-->>SW: { ..., dismissed } or null
-        end
-        opt dismissed or expired
-            SW->>User: close it
-        end
-    end
-    rect rgba(59,130,246,0.14)
-        SW->>II: browser_get_notification({ anchor_number,<br/>browser_id, inbox_notification_id }), signed by the browser
-        II-->>SW: Ok({ notification: [{ origin, account_number, canister_id, id }] })
-    end
-
-    opt no pull delegation held for this origin and account
+    Note over SW: reads what is on screen once, before showing anything
+    par its own notification, first
         rect rgba(59,130,246,0.14)
-            SW->>II: prepare_notification_delegation({ anchor_number,<br/>origin, account_number, session_key })
-            II-->>SW: Ok({ user_key, expiration, sender_info })
-            SW->>II: get_notification_delegation({ anchor_number,<br/>origin, account_number, session_key, expiration })
-            II-->>SW: Ok({ signed_delegation, sender_info_signature })
+            SW->>II: browser_get_notification({ anchor_number,<br/>browser_id, inbox_notification_id }), signed by the browser
+            II-->>SW: Ok({ notification: [{ origin, account_number, canister_id, id }] })
         end
-        Note over SW: the mint is raced against eight seconds. Only past that,<br/>a placeholder shows, replaced in this same wake-up once the mint lands
-    end
-
-    rect rgba(34,197,94,0.16)
-        SW->>App: _internet_identity_notification_content(id)<br/>with sender_info and its signature
-        App->>App: II signed it, for this app's origin,<br/>and its account is the recipient
-        alt expired
-            App-->>SW: null
-            SW->>User: close any copy on screen, by its tag
-        else
-            App-->>SW: { title, body, url, metadata, dismissed }
+        opt no pull delegation held for this origin and account
+            rect rgba(59,130,246,0.14)
+                SW->>II: prepare_notification_delegation({ anchor_number,<br/>origin, account_number, session_key })
+                II-->>SW: Ok({ user_key, expiration, sender_info })
+                SW->>II: get_notification_delegation({ anchor_number,<br/>origin, account_number, session_key, expiration })
+                II-->>SW: Ok({ signed_delegation, sender_info_signature })
+            end
+            Note over SW: the mint is raced against eight seconds. Only past that,<br/>a placeholder shows, replaced in this same wake-up once the mint lands
+        end
+        rect rgba(34,197,94,0.16)
+            SW->>App: _internet_identity_notification_content(id)<br/>with sender_info and its signature
+            App->>App: II signed it, for this app's origin,<br/>and its account is the recipient
+            App-->>SW: { title, body, url, metadata, dismissed },<br/>or null once it expired
+        end
+    and the other app notifications on screen: four calls at a time, for two seconds
+        loop each, with its own delegation
+            rect rgba(34,197,94,0.16)
+                SW->>App: _internet_identity_notification_content(its id)
+                App-->>SW: { ..., dismissed } or null
+            end
         end
     end
-    alt dismissed
-        SW->>User: nothing, or where every push must show something,<br/>the same notification again, silently, under its tag
-    else
-        SW->>User: "Chat · Alice", body, the app's icon
+    Note over SW: decided as soon as its own notification is in,<br/>with the other answers in by then
+    SW->>User: close the other copies the app answered dismissed or expired
+    alt live
+        SW->>User: "Chat · Alice", body, the app's icon, under its tag,<br/>replacing a copy in place (Apple's WebKit: closes it first)
+    else dismissed
+        SW->>User: close its copy, show nothing<br/>(Apple's WebKit: shown again, silently, under its tag)
+    else expired
+        SW->>User: close its copy, show nothing<br/>(Apple's WebKit: the placeholder)
     end
+    Note over SW,App: an answer about another copy that arrives later still closes it
     par
         rect rgba(59,130,246,0.14)
             SW->>App: _internet_identity_notification_received(id), if shown
@@ -272,15 +270,20 @@ Notes:
   longer than eight seconds, or when the wake-up would otherwise leave nothing
   on screen.
 - A dismissal reaches a device only with its next wake-up, since nothing is
-  pushed for the dismissal itself. On every wake-up, before it shows anything,
-  the worker asks the app about each notification of its own still on screen,
-  and closes those the app dismissed or that expired. It asks first because on
-  Chrome, listing notifications right after showing one leaves the new one
+  pushed for the dismissal itself. So every wake-up also asks the apps about
+  their other notifications still on screen, and closes those dismissed or
+  expired. Its own notification comes first: the other questions run beside
+  it, four at a time, and stop starting after two seconds, so a screen full of
+  old notifications never holds up the new one.
+- The worker reads what is on screen once, before it shows anything, because
+  on Chrome, listing notifications right after showing one leaves the new one
   unclickable.
-- A wake-up for a notification already dismissed shows nothing where the
-  browser allows a push that shows nothing. Safari wants a notification for
-  every push, so there the notification is shown again, silently, under its
-  own tag, and the next wake-up closes it.
+- A live notification replaces its copy under the same tag. Apple's WebKit
+  ignores the tag, so there the old copy is closed first.
+- A dismissed or expired notification is closed and nothing is shown. Apple's
+  WebKit wants a notification for every push, so there a dismissed one is
+  shown again, silently, under its own tag, and an expired one gets the
+  placeholder.
 
 ## 4. Showing it through the app's own service worker: the chat app
 
@@ -309,34 +312,37 @@ sequenceDiagram
         Push-)SW: push { inbox_notification_id }
     end
     Note over SW: authClient.fetchNotificationPayload(event)
-    Note over SW,App: first, before anything is shown
-    loop each of the app's notifications on screen
+    Note over SW: reads what is on screen once, before showing anything
+    par its own notification, first
+        rect rgba(59,130,246,0.14)
+            SW->>II: app_get_pwa_notification({ inbox_notification_id }), as Bob
+            II-->>SW: Ok({ notification: [{ canister_id, id }] })
+        end
         rect rgba(34,197,94,0.16)
-            SW->>App: _internet_identity_notification_content(its id), as Bob
-            App-->>SW: { ..., dismissed } or null
+            SW->>App: _internet_identity_notification_content(id), as Bob
+            App->>App: the caller is the recipient
+            App-->>SW: { title, body, url,<br/>metadata: [("sender", Text(alice))], dismissed },<br/>or null once it expired
         end
-        opt dismissed or expired
-            SW->>User: close it
+    and the app's other notifications on screen: four calls at a time, for two seconds
+        loop each
+            rect rgba(34,197,94,0.16)
+                SW->>App: _internet_identity_notification_content(its id), as Bob
+                App-->>SW: { ..., dismissed } or null
+            end
         end
     end
-    rect rgba(59,130,246,0.14)
-        SW->>II: app_get_pwa_notification({ inbox_notification_id }), as Bob
-        II-->>SW: Ok({ notification: [{ canister_id, id }] })
-    end
-    rect rgba(34,197,94,0.16)
-        SW->>App: _internet_identity_notification_content(id), as Bob
-        App->>App: the caller is the recipient
-        App-->>SW: { title, body, url,<br/>metadata: [("sender", Text(alice))], dismissed }
-    end
-
-    alt dismissed
-        SW->>User: nothing, or where every push must show something,<br/>the same notification again, silently, under its tag
-    else
+    Note over SW: decided as soon as its own notification is in,<br/>with the other answers in by then
+    SW->>User: close the other copies the app answered dismissed or expired
+    alt live
         SW->>SW: metadata.sender is Alice: draw her avatar
-        SW->>User: showNotification("Alice", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] })
+        SW->>User: showNotification("Alice", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] }),<br/>replacing a copy in place (Apple's WebKit: closes it first)
         rect rgba(59,130,246,0.14)
             SW->>App: _internet_identity_notification_received(id), as Bob
         end
+    else dismissed
+        SW->>User: close its copy, show nothing<br/>(Apple's WebKit: shown again, silently, under its tag)
+    else expired
+        SW->>User: close its copy, show nothing<br/>(Apple's WebKit: a generic notification)
     end
     rect rgba(59,130,246,0.14)
         SW->>II: app_remove_pwa_notification({ inbox_notification_id,<br/>not_shown?, frontend_origin? }), as Bob
@@ -374,8 +380,10 @@ Notes:
   The worker holds the same session the app's pages do, so it needs nothing
   from Internet Identity to send it. The reply notifies Alice through the same
   flow, starting at section 1.
-- Dismissed notifications are handled as in section 3: closed on screen at the
-  next wake-up, and not shown when the wake-up is for one already dismissed.
+- Each wake-up is handled as in section 3: its own notification first, the
+  other copies on screen asked about beside it, and everything decided in one
+  step. The only difference is an expired notification on Apple's WebKit,
+  which gets a generic notification instead of a placeholder.
 - The app's worker reports received and opened itself. Internet Identity's
   worker never sees these notifications.
 
