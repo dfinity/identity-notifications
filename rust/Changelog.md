@@ -2,13 +2,18 @@
 
 ## Next
 
-* `dismiss` keeps a notification Internet Identity already took, marked
-  `dismissed` in the new field of `Content`, until it expires, instead of
-  deleting it. A device woken for it then leaves what is on screen alone
-  rather than showing a generic notification for content it could not find.
-  Only the recipient reads a dismissed notification; Internet Identity's pull
-  finds none, as before. One still waiting in the outbox is never sent, as
-  before.
+* `dismiss` keeps a notification's content, marked `dismissed` in the new
+  field of `Content`, until it expires, instead of deleting it. A device woken
+  for it then leaves what is on screen alone rather than showing a generic
+  notification for content it could not find. Only the recipient reads a
+  dismissed notification; Internet Identity's pull finds none, as before. One
+  not yet sent is never sent, as before.
+* Sending again under a key while the notification waits to be sent, or to be
+  tried again, updates it in place: new content, a later expiry, and a refused
+  one keeps its retry state. Once it is out with a batch or accepted, it is a
+  new send with state of its own, and the answer to the earlier batch settles
+  nothing. A resend during a send reused the earlier attempt, and a resend
+  after acceptance carried over its receipt, open and attribution.
 * A dismissed notification is never counted as dropped: not when it expires
   after Internet Identity took it, not when a retry finds it past its expiry,
   and not when the attempt it was dismissed during fails.

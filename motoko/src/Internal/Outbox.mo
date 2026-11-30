@@ -150,47 +150,54 @@ module {
 
     switch (self.entries.get(Nat64.compare, id)) {
       case (?entry) {
-        // Still on its way out, so the entry stands: what this send brings is
-        // content and, unless that entry has spent its second attempt, a window
-        // of its own. An entry that was refused keeps the window it was refused
-        // in, so a dormant recipient costs an app one round of refusals however
-        // often it repeats the key. The lane it was queued in stands either way.
-        if (entry.stage != #accepted) {
+        // Not yet with Internet Identity, so the entry stands, parked with its
+        // retry state where it was refused: what this send brings is content
+        // and, unless that entry has spent its second attempt, a window of its
+        // own. An entry that was refused keeps the window it was refused in, so
+        // a dormant recipient costs an app one round of refusals however often
+        // it repeats the key. The lane it was queued in stands either way.
+        if (queued(entry.stage) and not isOutWithBatch(self, id)) {
           if (not entry.retried) entry.expiresAt := expiresAt;
           return ?id
         };
-        // Accepted, so Internet Identity holds a notification whose content
-        // has just changed. Sending it again replaces that one.
-        entry.lane := lane(notification.urgency);
-        entry.expiresAt := expiresAt;
-        entry.retried := false;
-        place(self, entry, #waiting, now)
+        // Out with a batch or accepted, so Internet Identity has, or is being
+        // given, a notification whose content has just changed. A new send
+        // with state of its own replaces that one, and the answer to the
+        // earlier attempt settles nothing.
+        unplace(self, id)
       };
-      case null {
-        let entry : Entry = {
-          id;
-          recipient;
-          var lane = lane(notification.urgency);
-          var expiresAt = expiresAt;
-          var dueAt = now;
-          var stage = #nowhere;
-          var retried = false;
-          var received = false;
-          var opened = false;
-          queuedHour = now - (now % HOUR);
-          funnel = notification.funnel
-        };
-        self.entries.add(Nat64.compare, id, entry);
-        place(self, entry, #waiting, now)
-      }
+      case null {}
     };
+
+    let entry : Entry = {
+      id;
+      recipient;
+      var lane = lane(notification.urgency);
+      var expiresAt = expiresAt;
+      var dueAt = now;
+      var stage = #nowhere;
+      var retried = false;
+      var received = false;
+      var opened = false;
+      queuedHour = now - (now % HOUR);
+      funnel = notification.funnel
+    };
+    self.entries.add(Nat64.compare, id, entry);
+    place(self, entry, #waiting, now);
 
     ?id
   };
 
   /// Internet Identity took it: nothing more to send, and its content waits
-  /// there for a pull until it expires.
+  /// there for a pull until it expires. Like every answer to a batch, it
+  /// settles nothing for an entry a resend has since replaced.
   public func settle(self : State, entry : Entry) {
+    if (not isOutWithBatch(self, entry.id)) return;
+    hold(self, entry)
+  };
+
+  /// Nothing left to send, and the content waits for a pull until it expires.
+  func hold(self : State, entry : Entry) {
     place(self, entry, #accepted, entry.expiresAt)
   };
 
@@ -199,15 +206,16 @@ module {
   /// caller's to count. One a channel reported showing while its batch was out
   /// was delivered after all: it is settled as accepted, and its content stays
   /// until it expires. One the app dismissed is not tried again, and its
-  /// cancellation is no drop.
+  /// cancellation is no drop: its content waits until it expires.
   public func park(self : State, entry : Entry, now : Time.Time) : Bool {
+    if (not isOutWithBatch(self, entry.id)) return true;
     if (isDismissed(self, entry.id)) {
-      forget(self, entry.id);
+      hold(self, entry);
       return true
     };
     if (entry.retried) {
       if (entry.received) {
-        settle(self, entry);
+        hold(self, entry);
         return true
       };
       forget(self, entry.id);
@@ -224,11 +232,13 @@ module {
   /// notification's expiry at the latest, so an entry that expires first is
   /// cleaned up then rather than at the retry.
   public func defer(self : State, entry : Entry, retryAfter : Time.Time) {
+    if (not isOutWithBatch(self, entry.id)) return;
     place(self, entry, #parked, Int.min(retryAfter, entry.expiresAt))
   };
 
   /// Nothing was enqueued; the entry goes back unchanged.
   public func requeue(self : State, entry : Entry, now : Time.Time) {
+    if (not isOutWithBatch(self, entry.id)) return;
     place(self, entry, #waiting, now)
   };
 
@@ -259,16 +269,17 @@ module {
 
   /// What a batch may still be sent, and what expired before anything could
   /// carry it, which is its cohort losing one. Anything the app has since
-  /// dismissed is no longer wanted and is neither: it goes, content and all.
+  /// dismissed is neither: it is not sent, and its content waits until it
+  /// expires.
   public func sendable(self : State, batch : [Entry], now : Time.Time) : ([Entry], [Entry]) {
     let live = List.empty<Entry>();
     let expired = List.empty<Entry>();
 
     for (entry in batch.values()) {
       // A dismissal first: one the app cancelled is no drop, whether or not its
-      // window has closed since.
+      // window has closed since, and its content waits until it expires.
       if (isDismissed(self, entry.id)) {
-        forget(self, entry.id)
+        if (entry.expiresAt <= now) forget(self, entry.id) else hold(self, entry)
       } else if (entry.expiresAt <= now) {
         forget(self, entry.id);
         expired.add(entry)
@@ -296,18 +307,12 @@ module {
     lost
   };
 
-  /// The app says this no longer needs anyone's attention. Still waiting in
-  /// the outbox, it leaves it and its content goes. Out with a batch or
-  /// accepted, Internet Identity may wake a device for it, so its content
-  /// stays, marked dismissed, until it expires: the device that pulls it
-  /// leaves it alone rather than showing it.
+  /// The app says this no longer needs anyone's attention. Its content stays,
+  /// marked dismissed, until it expires, whatever state it is in: Internet
+  /// Identity may wake a device for it, and the device that pulls it leaves it
+  /// alone rather than showing it. One not yet sent never is.
   public func dismiss(self : State, recipient : Principal, key : Text) {
     let id = Ids.keyed(recipient, key);
-    let ?entry = self.entries.get(Nat64.compare, id) else return;
-    if (queued(entry.stage) and not self.inFlight.contains(Nat64.compare, id)) {
-      forget(self, id);
-      return
-    };
     switch (self.content.get(Nat64.compare, id)) {
       case (?content) self.content.add(Nat64.compare, id, { content with dismissed = true });
       case null {}
@@ -355,6 +360,10 @@ module {
   public func backlog(self : State) : Nat = self.queued;
 
   /// Content the app has not dismissed, so still worth sending.
+  /// Whether this entry is out with a batch, so an answer to that batch is its
+  /// own rather than one for an attempt a resend has since replaced.
+  func isOutWithBatch(self : State, id : Nat64) : Bool = self.inFlight.contains(Nat64.compare, id);
+
   /// Whether the app dismissed this notification since it was sent.
   func isDismissed(self : State, id : Nat64) : Bool = switch (self.content.get(Nat64.compare, id)) {
     case (?content) content.dismissed;
@@ -405,6 +414,12 @@ module {
 
   /// Takes a notification out of every place it is in, content included.
   func forget(self : State, id : Nat64) {
+    unplace(self, id);
+    release(self, id)
+  };
+
+  /// Takes a notification out of every place it is in, leaving its content.
+  func unplace(self : State, id : Nat64) {
     switch (self.entries.get(Nat64.compare, id)) {
       case (?entry) {
         switch (entry.stage) {
@@ -417,8 +432,7 @@ module {
       };
       case null {}
     };
-    self.inFlight.remove(Nat64.compare, id);
-    release(self, id)
+    self.inFlight.remove(Nat64.compare, id)
   };
 
   /// Everything in a schedule whose time has come, soonest first.

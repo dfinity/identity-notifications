@@ -90,9 +90,9 @@ pub struct Content {
     /// worker. Readable only by the recipient, and never shown by Internet
     /// Identity.
     pub metadata: Option<Vec<(String, Value)>>,
-    /// The app dismissed it after Internet Identity accepted it, so a device
-    /// woken for it leaves it alone rather than showing it. Only the recipient
-    /// reads a dismissed notification; Internet Identity finds none.
+    /// The app dismissed it, so a device woken for it leaves it alone rather
+    /// than showing it. Only the recipient reads a dismissed notification;
+    /// Internet Identity finds none.
     pub dismissed: bool,
 }
 

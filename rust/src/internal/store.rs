@@ -540,15 +540,18 @@ impl Store {
         meta.bytes += size;
         self.set_meta(meta);
 
-        match self.slot_of(id) {
-            // Still on its way out, so the entry stands: what this send brings
-            // is content, a lane and a window of its own.
-            Some(slot) if slot.queued() => {
+        match self.slot_of(id).map(|slot| slot.kind) {
+            // Not yet with Internet Identity, so the entry stands, parked with
+            // its retry state where it was refused: what this send brings is
+            // content, and a window of its own.
+            Some(keys::WAITING | keys::PARKED) => {
                 self.rewindow(id, expires_at);
                 return Some(id);
             }
-            // Accepted, so Internet Identity holds a notification whose content
-            // has just changed. Sending it again replaces that one.
+            // Out with a batch or accepted, so Internet Identity has, or is
+            // being given, a notification whose content has just changed. A
+            // new send with state of its own replaces that one, and the answer
+            // to the earlier attempt settles nothing.
             Some(_) => {
                 self.unplace(id);
             }
@@ -655,9 +658,19 @@ impl Store {
     }
 
     /// Internet Identity took it: nothing more to send, and its content waits
-    /// there for a pull until it expires.
+    /// there for a pull until it expires. Like every answer to a batch, it
+    /// settles nothing for an entry a resend has since replaced.
     pub fn settle(&mut self, entry: &Entry) {
-        self.place(*entry, keys::ACCEPTED, entry.expires_at);
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
+        self.hold(*entry);
+    }
+
+    /// Nothing left to send, and the content waits for a pull until it
+    /// expires.
+    fn hold(&mut self, entry: Entry) {
+        self.place(entry, keys::ACCEPTED, entry.expires_at);
     }
 
     /// One more attempt, later in the notification's window. Where this was
@@ -665,16 +678,18 @@ impl Store {
     /// a channel reported showing while its batch was out was delivered after
     /// all: it is settled as accepted, and its content stays until it expires.
     /// One the app dismissed is not tried again, and its cancellation is no
-    /// drop.
+    /// drop: its content waits until it expires.
     pub fn park(&mut self, mut entry: Entry, now: u64) {
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
         if self.is_dismissed(entry.id) {
-            self.unplace(entry.id);
-            self.release(entry.id);
+            self.hold(entry);
             return;
         }
         if entry.retried {
             if self.is_received(&entry) {
-                self.settle(&entry);
+                self.hold(entry);
                 return;
             }
             self.record_for(&entry, Event::Dropped, 1);
@@ -694,12 +709,18 @@ impl Store {
     /// The attempt is due by the notification's expiry at the latest, so an
     /// entry that expires first is cleaned up then rather than at the retry.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
         entry.due_at = retry_after.min(entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
     /// Nothing was enqueued; the entry goes back unchanged.
     pub fn requeue(&mut self, mut entry: Entry, now: u64) {
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
         entry.due_at = now;
         self.place(entry, keys::WAITING, entry.expires_at);
     }
@@ -714,10 +735,15 @@ impl Store {
 
         for entry in batch {
             // A dismissal first: one the app cancelled is no drop, whether or
-            // not its window has closed since.
+            // not its window has closed since, and its content waits until it
+            // expires.
             if self.is_dismissed(entry.id) {
-                self.unplace(entry.id);
-                self.release(entry.id);
+                if entry.expires_at <= now {
+                    self.unplace(entry.id);
+                    self.release(entry.id);
+                } else {
+                    self.hold(entry);
+                }
             } else if entry.expires_at <= now {
                 // Its window closed with Internet Identity never having taken
                 // it, which is the cohort it came in with losing one.
@@ -759,20 +785,12 @@ impl Store {
         }
     }
 
-    /// The app says this no longer needs anyone's attention. Still waiting in
-    /// the outbox, it leaves it and its content goes. Out with a batch or
-    /// accepted, Internet Identity may wake a device for it, so its content
-    /// stays, marked dismissed, until it expires: the device that pulls it
-    /// leaves it alone rather than showing it.
+    /// The app says this no longer needs anyone's attention. Its content
+    /// stays, marked dismissed, until it expires, whatever state it is in:
+    /// Internet Identity may wake a device for it, and the device that pulls it
+    /// leaves it alone rather than showing it. One not yet sent never is.
     pub fn dismiss(&mut self, recipient: Principal, key: &str) {
         let id = ids::keyed(recipient, key);
-        let Some(slot) = self.slot_of(id) else { return };
-        let is_waiting = matches!(slot.kind, keys::WAITING | keys::PARKED);
-        if is_waiting {
-            self.unplace(id);
-            self.release(id);
-            return;
-        }
         if let Some(StoredContent(mut content)) = self.content.get(&id) {
             content.dismissed = true;
             self.content.insert(id, StoredContent(content));
@@ -1059,6 +1077,13 @@ impl Store {
                     Some(Row::Entry(live)) if live.received
                 )
             })
+    }
+
+    /// Whether this entry is out with a batch, so an answer to that batch is
+    /// its own rather than one for an attempt a resend has since replaced.
+    fn is_out_with_batch(&self, id: NotificationId) -> bool {
+        self.slot_of(id)
+            .is_some_and(|slot| slot.kind == keys::SENDING)
     }
 
     /// Whether the app dismissed this notification since it was sent.
@@ -1937,16 +1962,23 @@ mod tests {
     }
 
     #[test]
-    fn a_dismissed_notification_is_never_sent() {
+    fn a_dismissed_notification_is_never_sent_and_keeps_its_content_until_it_expires() {
         let mut store = store();
-        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
         store.dismiss(alice(), "k");
 
-        assert_eq!(store.backlog(), 0);
         let batch = store.take(10);
         let (live, expired) = store.sendable(batch, 0);
         assert!(live.is_empty());
         assert_eq!(expired, 0, "a dismissal is not a delivery failure");
+        assert_eq!(store.backlog(), 0, "nothing left to send");
+        assert!(store.content_of(id).unwrap().dismissed);
+
+        store.sweep(HOUR);
+        assert!(!store.holds(id), "gone once it expires");
+        assert_eq!(dropped(&store), 0);
     }
 
     #[test]
@@ -2261,7 +2293,7 @@ mod tests {
 
         assert!(live.is_empty());
         assert_eq!(expired, 0, "a dismissal is not a delivery failure");
-        assert!(!store.holds(id));
+        assert!(store.holds(id), "kept, dismissed, until it expires");
     }
 
     #[test]
@@ -2308,6 +2340,92 @@ mod tests {
 
         assert_eq!(store.backlog(), 0, "not tried again");
         assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_resend_of_a_waiting_notification_updates_it_in_place() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+
+        store.add(alice(), note("y", Some("k"), None), 2 * HOUR, ROOMY, MINUTE);
+
+        assert_eq!(store.backlog(), 1, "one send, not two");
+        let batch = store.take(10);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].expires_at, 2 * HOUR, "the later window");
+        assert_eq!(batch[0].queued_hour, 0, "the same entry");
+        assert_eq!(store.content_of(id).unwrap().title, "y");
+    }
+
+    #[test]
+    fn a_resend_of_a_parked_notification_keeps_its_retry_state() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10)[0];
+        store.park(first, 0);
+
+        store.add(alice(), note("y", Some("k"), None), HOUR, ROOMY, MINUTE);
+
+        store.promote(HOUR - 1);
+        let second = store.take(10);
+        assert!(second[0].retried, "the second attempt is still its last");
+        assert_eq!(store.content_of(id).unwrap().title, "y");
+        store.park(second[0], HOUR - 1);
+        assert!(!store.holds(id), "so a second refusal drops it");
+    }
+
+    #[test]
+    fn a_resend_during_a_send_is_a_new_send_the_earlier_answer_does_not_settle() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let earlier = store.take(10);
+        store.mark_received(id);
+
+        store.add(
+            alice(),
+            note("y", Some("k"), None),
+            2 * HOUR,
+            ROOMY,
+            HOUR / 2,
+        );
+        store.settle(&earlier[0]);
+
+        assert_eq!(store.backlog(), 1, "the resend still waits to be sent");
+        let resend = store.take(10);
+        assert_eq!(resend.len(), 1);
+        assert!(!resend[0].received, "with state of its own");
+        assert!(!resend[0].retried);
+        assert_eq!(resend[0].expires_at, 2 * HOUR);
+    }
+
+    #[test]
+    fn a_resend_after_internet_identity_took_it_is_a_new_send() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let batch = store.take(10);
+        store.settle(&batch[0]);
+        store.mark_received(id);
+
+        store.add(
+            alice(),
+            note("y", Some("k"), None),
+            3 * HOUR,
+            ROOMY,
+            2 * HOUR,
+        );
+
+        let resend = store.take(10);
+        assert_eq!(resend.len(), 1);
+        assert!(!resend[0].received, "with state of its own");
+        assert_eq!(resend[0].queued_hour, 2, "in the hour it was sent again");
     }
 
     #[test]

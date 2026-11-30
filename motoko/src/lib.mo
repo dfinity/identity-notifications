@@ -113,10 +113,10 @@ mixin<system>(state : State.State) {
       senderOverride := sender
     };
 
-    /// This notification no longer needs anyone's attention. One still in the
-    /// outbox is never sent. One Internet Identity already took stays
-    /// readable, marked `dismissed`, until it expires, so a device woken for
-    /// it leaves it alone instead of showing a stand-in.
+    /// This notification no longer needs anyone's attention. One not yet sent
+    /// never is. Its content stays readable, marked `dismissed`, until it
+    /// expires, so a device woken for it leaves it alone instead of showing a
+    /// stand-in.
     public func dismiss(recipient : Principal, key : Text) {
       state.outbox.dismiss(recipient, key)
     };

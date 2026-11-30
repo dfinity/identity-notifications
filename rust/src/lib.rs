@@ -202,10 +202,10 @@ pub fn forget_funnel(name: &str) {
     with_store(|store| store.forget_funnel(name));
 }
 
-/// This notification no longer needs anyone's attention. One still in the
-/// outbox is never sent. One Internet Identity already took stays readable,
-/// marked [`Content::dismissed`], until it expires, so a device woken for it
-/// leaves it alone instead of showing a stand-in.
+/// This notification no longer needs anyone's attention. One not yet sent
+/// never is. Its content stays readable, marked [`Content::dismissed`], until
+/// it expires, so a device woken for it leaves it alone instead of showing a
+/// stand-in.
 pub fn dismiss(recipient: Principal, key: &str) {
     with_store(|store| store.dismiss(recipient, key));
 }

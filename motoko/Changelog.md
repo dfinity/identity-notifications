@@ -13,15 +13,19 @@
   Title, body, url and metadata were counted in characters, so text that is
   not ASCII, such as emoji, filled up to four times the memory the ceiling
   allowed.
-* `dismiss` no longer drops a notification Internet Identity already took or
-  is taking. Its content stays until it expires, marked by the new `dismissed`
-  field of `Types.Content`, so a device woken for it pulls it and leaves it
-  alone instead of showing a stand-in. `_internet_identity_notification_content`
-  answers a dismissed notification only to the recipient calling as
-  themselves, as the app's own service worker does, and Internet Identity finds
-  none. One still waiting in the outbox leaves it as before, and one dismissed
-  while it waits for a second attempt is never sent and not counted as
-  dropped. Sending again under its key makes it live again.
+* `dismiss` no longer drops a notification. Its content stays until it
+  expires, marked by the new `dismissed` field of `Types.Content`, so a device
+  woken for it pulls it and leaves it alone instead of showing a stand-in.
+  `_internet_identity_notification_content` answers a dismissed notification
+  only to the recipient calling as themselves, as the app's own service worker
+  does, and Internet Identity finds none. One not yet sent is never sent.
+  Sending again under its key makes it live again.
+* Sending again under a key while the notification waits to be sent, or to be
+  tried again, updates it in place: new content, a later expiry, and a refused
+  one keeps its retry state. Once it is out with a batch or accepted, it is a
+  new send with state of its own, and the answer to the earlier batch settles
+  nothing. A resend after acceptance carried over its receipt, open and
+  attribution.
 * A dismissed notification is never counted as dropped: not when it expires
   after Internet Identity took it, not when a retry finds it past its expiry,
   and not when the attempt it was dismissed during fails.

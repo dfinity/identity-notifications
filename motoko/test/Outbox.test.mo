@@ -261,17 +261,20 @@ do {
   assert not o.holds(id)
 };
 
-// A dismissed notification leaves the outbox rather than being sent without
-// content, and an expired one counts as a drop.
+// A dismissed notification is never sent, and keeps its content, marked
+// dismissed, until it expires; an expired one counts as a drop.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0);
+  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
   o.dismiss(alice, "k");
-  assert o.backlog() == 0;
 
   let (live, expired) = o.sendable(o.take(10), 0);
   assert live.size() == 0;
   assert expired.size() == 0;
+  assert o.backlog() == 0;
+  assert o.holds(x);
+  assert o.sweep(HOUR).size() == 0;
+  assert not o.holds(x);
 
   ignore o.add(alice, note("y", ?"j", null), HOUR, 1_000_000, 0);
   let (none, one) = o.sendable(o.take(10), HOUR);
@@ -328,7 +331,7 @@ do {
 
   assert live.size() == 0;
   assert expired.size() == 0;
-  assert not o.holds(x);
+  assert o.holds(x);
   assert o.backlog() == 0
 };
 
@@ -369,6 +372,73 @@ do {
 
   assert o.park(second[0], 30 * HOUR - 1);
   assert o.backlog() == 0
+};
+
+// A resend of a waiting notification updates it in place.
+do {
+  let o = Outbox.empty();
+  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+
+  ignore o.add(alice, note("y", ?"k", null), 2 * HOUR, 1_000_000, MINUTE);
+
+  assert o.backlog() == 1;
+  let batch = o.take(10);
+  assert batch.size() == 1;
+  assert batch[0].expiresAt == 2 * HOUR;
+  assert batch[0].queuedHour == 0;
+  switch (o.contentOf(x)) {
+    case (?content) assert content.title == "y";
+    case null assert false
+  }
+};
+
+// A resend of a parked notification keeps its retry state.
+do {
+  let o = Outbox.empty();
+  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  assert o.park(o.take(10)[0], 0);
+
+  ignore o.add(alice, note("y", ?"k", null), HOUR, 1_000_000, MINUTE);
+
+  o.promote(HOUR - 1);
+  let second = o.take(10);
+  assert second[0].retried;
+  assert not o.park(second[0], HOUR - 1);
+  assert not o.holds(x)
+};
+
+// A resend during a send is a new send, which the earlier answer does not
+// settle.
+do {
+  let o = Outbox.empty();
+  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let earlier = o.take(10);
+  assert o.markReceived(x);
+
+  ignore o.add(alice, note("y", ?"k", null), 2 * HOUR, 1_000_000, HOUR / 2);
+  o.settle(earlier[0]);
+
+  assert o.backlog() == 1;
+  let resend = o.take(10);
+  assert resend.size() == 1;
+  assert not resend[0].received;
+  assert not resend[0].retried;
+  assert resend[0].expiresAt == 2 * HOUR
+};
+
+// A resend after Internet Identity took it is a new send.
+do {
+  let o = Outbox.empty();
+  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  o.settle(o.take(10)[0]);
+  assert o.markReceived(x);
+
+  ignore o.add(alice, note("y", ?"k", null), 3 * HOUR, 1_000_000, 2 * HOUR);
+
+  let resend = o.take(10);
+  assert resend.size() == 1;
+  assert not resend[0].received;
+  assert resend[0].queuedHour == 2 * HOUR
 };
 
 // Sending again after a dismissal is a live notification.
@@ -457,6 +527,9 @@ do {
   // Content and entry go together, so a pull is never left with content it
   // cannot name an account for.
   o.dismiss(alice, "k");
+  ignore o.sendable(o.take(10), 0);
+  switch (o.entryOf(hers)) { case (?_) {}; case null assert false };
+  ignore o.sweep(HOUR);
   switch (o.entryOf(hers)) { case null {}; case (?_) assert false };
   switch (o.contentOf(hers)) { case null {}; case (?_) assert false }
 };
