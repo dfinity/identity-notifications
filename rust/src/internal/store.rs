@@ -304,6 +304,8 @@ impl Storable for MetricsRow {
     const BOUND: Bound = Bound::Unbounded;
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
+        use Misconfigured::*;
+
         let mut bytes = Vec::new();
         match self {
             MetricsRow::Hour(bucket) => {
@@ -322,10 +324,10 @@ impl Storable for MetricsRow {
                     Some(since) => {
                         bytes.push(1);
                         bytes.push(match since.why {
-                            Misconfigured::Origin => 0,
-                            Misconfigured::Sender => 1,
-                            Misconfigured::NotAuthorizedSender => 2,
-                            Misconfigured::NotListedFrontend => 3,
+                            Origin => 0,
+                            Sender => 1,
+                            NotAuthorizedSender => 2,
+                            NotListedFrontend => 3,
                         });
                         bytes.extend_from_slice(&since.since.to_be_bytes());
                     }
@@ -839,6 +841,8 @@ impl Store {
     }
 
     fn bump(&mut self, key: u64, event: Event, count: u64) {
+        use Event::*;
+
         let mut row = match self.rows.get(&key) {
             Some(row) => row,
             // A funnel the app has forgotten is not brought back by a
@@ -856,12 +860,12 @@ impl Store {
             MetricsRow::Counters(_) => return,
         };
         match event {
-            Event::Queued => counts.queued += count,
-            Event::Accepted => counts.accepted += count,
-            Event::Deferred => counts.deferred += count,
-            Event::Received => counts.received += count,
-            Event::Opened => counts.opened += count,
-            Event::Dropped => counts.dropped += count,
+            Queued => counts.queued += count,
+            Accepted => counts.accepted += count,
+            Deferred => counts.deferred += count,
+            Received => counts.received += count,
+            Opened => counts.opened += count,
+            Dropped => counts.dropped += count,
         }
 
         self.rows.insert(key, row);
@@ -1057,12 +1061,13 @@ impl Store {
 }
 
 pub fn lane_of(urgency: Option<crate::types::Urgency>) -> usize {
-    use crate::types::Urgency;
+    use crate::types::Urgency::*;
+
     match urgency.unwrap_or_default() {
-        Urgency::High => 0,
-        Urgency::Normal => 1,
-        Urgency::Low => 2,
-        Urgency::VeryLow => 3,
+        High => 0,
+        Normal => 1,
+        Low => 2,
+        VeryLow => 3,
     }
 }
 

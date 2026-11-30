@@ -47,8 +47,11 @@ pub fn arg(
 
 /// Applies an outcome to the batch that produced it.
 pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
+    use ii::NotAcceptedReason::*;
+    use Outcome::*;
+
     match outcome {
-        Outcome::Answered(not_accepted) => {
+        Answered(not_accepted) => {
             let refused: HashMap<u64, ii::NotAcceptedReason> = not_accepted
                 .iter()
                 .map(|entry| (entry.id, entry.reason))
@@ -60,7 +63,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
                         store.record_for(&entry, Event::Accepted, 1);
                         store.settle(&entry);
                     }
-                    Some(ii::NotAcceptedReason::Deferred { retry_after }) => {
+                    Some(Deferred { retry_after }) => {
                         store.record_for(&entry, Event::Deferred, 1);
                         store.defer(entry, *retry_after);
                     }
@@ -75,7 +78,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
             }
         }
 
-        Outcome::Unreachable => {
+        Unreachable => {
             for entry in batch {
                 if !store.park(entry, now) {
                     store.record_for(&entry, Event::Dropped, 1);
@@ -83,7 +86,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
             }
         }
 
-        Outcome::TooMany(_) => {
+        TooMany(_) => {
             for entry in batch {
                 store.requeue(entry, now);
             }
@@ -91,7 +94,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
 
         // Nothing was enqueued, and nothing will be until the application's
         // configuration changes: later, without spending the second attempt.
-        Outcome::NotAuthorized | Outcome::FrontendNotListed => {
+        NotAuthorized | FrontendNotListed => {
             for entry in batch {
                 store.defer(entry, now + MISCONFIGURED_RETRY_NS);
             }
@@ -101,15 +104,15 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
 
 /// What Internet Identity's answer to a send means for the batch.
 pub fn outcome_of(result: ii::SendNotificationResult) -> Outcome {
+    use ii::SendNotificationError::*;
+
     match result {
-        ii::SendNotificationResult::Ok(response) => Outcome::Answered(response.not_accepted),
-        ii::SendNotificationResult::Err(error) => match error {
-            ii::SendNotificationError::TooManyNotifications { limit } => {
-                Outcome::TooMany(limit as usize)
-            }
-            ii::SendNotificationError::NoSuchSender => Outcome::NotAuthorized,
-            ii::SendNotificationError::NoSuchFrontend => Outcome::FrontendNotListed,
-            ii::SendNotificationError::InternalCanisterError(_) => Outcome::Unreachable,
+        Ok(response) => Outcome::Answered(response.not_accepted),
+        Err(error) => match error {
+            TooManyNotifications { limit } => Outcome::TooMany(limit as usize),
+            NoSuchSender => Outcome::NotAuthorized,
+            NoSuchFrontend => Outcome::FrontendNotListed,
+            InternalCanisterError(_) => Outcome::Unreachable,
         },
     }
 }

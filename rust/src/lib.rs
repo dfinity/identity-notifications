@@ -342,6 +342,8 @@ fn arm() {
 }
 
 async fn flush_once() {
+    use Outcome::*;
+
     ARMED.set(None);
 
     let config = match configured() {
@@ -382,15 +384,15 @@ async fn flush_once() {
     FLUSHING.set(false);
 
     match &outcome {
-        Outcome::TooMany(limit) => {
+        TooMany(limit) => {
             with_store(|store| store.set_batch_limit((*limit).max(1)));
         }
-        Outcome::NotAuthorized => note(Misconfigured::NotAuthorizedSender, now),
-        Outcome::FrontendNotListed => note(Misconfigured::NotListedFrontend, now),
-        Outcome::Answered(_) => {
+        NotAuthorized => note(Misconfigured::NotAuthorizedSender, now),
+        FrontendNotListed => note(Misconfigured::NotListedFrontend, now),
+        Answered(_) => {
             with_store(|store| store.clear_misconfigured());
         }
-        Outcome::Unreachable => {}
+        Unreachable => {}
     }
 
     with_store(|store| flush::apply(store, batch, outcome, now));

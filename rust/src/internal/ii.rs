@@ -53,8 +53,5 @@ pub enum SendNotificationError {
     InternalCanisterError(String),
 }
 
-#[derive(CandidType, Deserialize, Clone, Debug)]
-pub enum SendNotificationResult {
-    Ok(SendNotificationResponse),
-    Err(SendNotificationError),
-}
+/// Candid's `variant { Ok; Err }`, which decodes into a `Result`.
+pub type SendNotificationResult = Result<SendNotificationResponse, SendNotificationError>;

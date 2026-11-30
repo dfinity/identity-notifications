@@ -393,9 +393,7 @@ fn a_batch_refused_for_an_unlisted_frontend_is_not_lost() {
 
     world.store.promote(HOUR);
     let batch = world.store.take(10);
-    let outcome = flush::outcome_of(ii::SendNotificationResult::Err(
-        ii::SendNotificationError::NoSuchFrontend,
-    ));
+    let outcome = flush::outcome_of(Err(ii::SendNotificationError::NoSuchFrontend));
     assert!(matches!(outcome, Outcome::FrontendNotListed));
     flush::apply(&mut world.store, batch, outcome, HOUR);
 
@@ -436,12 +434,8 @@ fn a_batch_refused_for_an_unlisted_sender_waits_without_spending_its_retry() {
 
 #[test]
 fn an_unlisted_sender_and_an_unlisted_frontend_are_told_apart() {
-    let sender = flush::outcome_of(ii::SendNotificationResult::Err(
-        ii::SendNotificationError::NoSuchSender,
-    ));
-    let frontend = flush::outcome_of(ii::SendNotificationResult::Err(
-        ii::SendNotificationError::NoSuchFrontend,
-    ));
+    let sender = flush::outcome_of(Err(ii::SendNotificationError::NoSuchSender));
+    let frontend = flush::outcome_of(Err(ii::SendNotificationError::NoSuchFrontend));
 
     assert!(matches!(sender, Outcome::NotAuthorized));
     assert!(matches!(frontend, Outcome::FrontendNotListed));
