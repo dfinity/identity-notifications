@@ -13,31 +13,13 @@
   Title, body, url and metadata were counted in characters, so text that is
   not ASCII, such as emoji, filled up to four times the memory the ceiling
   allowed.
-* `dismiss` no longer drops a notification. Its content stays until it
-  expires, marked by the new `dismissed` field of `Types.Content`, so a device
-  woken for it pulls it and leaves it alone instead of showing a stand-in.
-  `_internet_identity_notification_content` answers a dismissed notification
-  only to the recipient calling as themselves, as the app's own service worker
-  does, and Internet Identity finds none. One not yet sent is never sent.
-  Sending again under its key makes it live again.
-* Sending again under a key while the notification waits to be sent, or to be
-  tried again, updates it in place: new content, a later expiry, and a refused
-  one keeps its retry state. Once it is out with a batch or accepted, it is a
-  new send with state of its own, and the answer to the earlier batch settles
-  nothing. A resend after acceptance carried over its receipt, open and
-  attribution.
-* A dismissed notification is never counted as dropped: not when it expires
-  after Internet Identity took it, not when a retry finds it past its expiry,
-  and not when the attempt it was dismissed during fails.
-* A notification can carry `metadata` for the app's own service worker, such
-  as the id of the user who sent a message so it can draw their avatar: an
-  ICRC-3 map of names to `Types.Value`s, so typed values and binary data need
-  no encoding of the app's own. It is stored with the content and returned by
-  `_internet_identity_notification_content` in the new `metadata` field of
-  `Types.Content`, so only the recipient reads it, and Internet Identity never
-  shows it. It counts toward `notification_capacity_mb` with every name and
-  value it holds, and one nesting deeper than `Types.METADATA_DEPTH_LIMIT` is
-  refused like a notification over the ceiling.
+* A notification can carry `metadata` for the app's own service worker, such as
+  the id of the user who sent a message so it can draw their avatar: an ICRC-3
+  map of names to `Types.Value`s, so typed values and binary data need no
+  encoding of the app's own. Only the recipient reads it, and Internet Identity
+  never shows it. It counts toward `notification_capacity_mb` with every name
+  and value it holds, and one nesting deeper than `Types.METADATA_DEPTH_LIMIT`
+  is refused like a notification over the ceiling.
 * Breaking change: `Types.Notification` has a new field, `metadata`, and a
   Motoko record has no defaults, so every notification an app builds needs
   `metadata = null` where it sets none.

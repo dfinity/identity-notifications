@@ -2,33 +2,13 @@
 
 ## Next
 
-* `dismiss` keeps a notification's content, marked `dismissed` in the new
-  field of `Content`, until it expires, instead of deleting it. A device woken
-  for it then leaves what is on screen alone rather than showing a generic
-  notification for content it could not find. Only the recipient reads a
-  dismissed notification; Internet Identity's pull finds none, as before. One
-  not yet sent is never sent, as before.
-* Sending again under a key while the notification waits to be sent, or to be
-  tried again, updates it in place: new content, a later expiry, and a refused
-  one keeps its retry state. Once it is out with a batch or accepted, it is a
-  new send with state of its own, and the answer to the earlier batch settles
-  nothing. A resend during a send reused the earlier attempt, and a resend
-  after acceptance carried over its receipt, open and attribution.
-* A dismissed notification is never counted as dropped: not when it expires
-  after Internet Identity took it, not when a retry finds it past its expiry,
-  and not when the attempt it was dismissed during fails.
-* Breaking change: `Content` has a new field, `dismissed`, so code that builds
-  one names it too.
-* A notification can carry `metadata` for the app's own service worker, such
-  as the id of the user who sent a message so it can draw their avatar: an
-  ICRC-3 map of names to `Value`s, so typed values and binary data need no
-  encoding of the app's own. It is stored with the content and returned by
-  `_internet_identity_notification_content` in the new `metadata` field of
-  `Content`, so only the recipient reads it, and Internet Identity never shows
+* A notification can carry `metadata` for the app's own service worker, such as
+  the id of the user who sent a message so it can draw their avatar: an ICRC-3
+  map of names to `Value`s, so typed values and binary data need no encoding of
+  the app's own. Only the recipient reads it, and Internet Identity never shows
   it. It counts toward `notification_capacity_mb` with every name and value it
   holds, and one nesting deeper than `METADATA_DEPTH_LIMIT` is refused like a
   notification over the ceiling.
-  Content stored by an earlier version reads back without metadata.
 * An app's own service worker can now read a notification's content and
   report it received and opened, as the recipient. `@icp-sdk/auth` calls these
   endpoints as the signed-in user, without Internet Identity's caller info,
