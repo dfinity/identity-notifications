@@ -87,11 +87,6 @@ notifications::dismiss(recipient, &format!("chat-{from}")); // no longer needs a
 notifications::metrics();                        // the pipeline, hour by hour
 ```
 
-`dismiss` never deletes what a device may still need. A notification not yet
-sent is not sent. One Internet Identity has accepted keeps its content until it
-expires, marked `dismissed`, so the recipient's own service worker, woken for it,
-leaves it alone rather than showing it; Internet Identity's own pull finds none.
-
 Configuration is four environment variables, two of them optional:
 
 ```yaml
