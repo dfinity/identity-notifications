@@ -1,4 +1,5 @@
 import Int "mo:core/Int";
+import Nat "mo:core/Nat";
 import Nat64 "mo:core/Nat64";
 import Principal "mo:core/Principal";
 import Time "mo:core/Time";
