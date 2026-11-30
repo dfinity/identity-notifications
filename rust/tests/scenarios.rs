@@ -49,7 +49,7 @@ impl World {
         // maps run in a test without a replica.
         let manager = Box::leak(Box::new(MemoryManager::init(DefaultMemoryImpl::default())));
         Self {
-            store: Store::new(manager, MEMORY_IDS),
+            store: Store::new(manager, MEMORY_IDS, 0),
             known: HashMap::new(),
             room_per_flush,
             batch_limit: 1_000,
@@ -512,7 +512,7 @@ fn an_upgrade_serialises_nothing_and_loses_nothing() {
     let id = identity_notifications::internal::ids::keyed(user(0), "pending");
 
     {
-        let mut store = Store::new(manager, MEMORY_IDS);
+        let mut store = Store::new(manager, MEMORY_IDS, 0);
         store.add(
             user(0),
             message("pending", None),
@@ -524,7 +524,7 @@ fn an_upgrade_serialises_nothing_and_loses_nothing() {
     }
 
     // The same memories, a fresh handle: what a post_upgrade does.
-    let reopened = Store::new(manager, MEMORY_IDS);
+    let reopened = Store::new(manager, MEMORY_IDS, 0);
     assert!(reopened.content_of(id).is_some(), "content survives");
     assert_eq!(reopened.backlog(), 1, "the outbox survives");
     assert_eq!(reopened.hours().len(), 1, "metrics survive");

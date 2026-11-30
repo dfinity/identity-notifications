@@ -106,7 +106,7 @@ thread_local! {
 /// }
 /// ```
 pub fn init(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories) {
-    STORE.set(Some(Store::new(manager, memories)));
+    STORE.set(Some(Store::new(manager, memories, time())));
 
     // A timer does not survive an upgrade, so an outbox that did needs one.
     // A fresh install has nothing queued, which arming answers with no timer.
@@ -369,10 +369,6 @@ async fn flush_once() {
         return;
     };
 
-    if with_store(|store| store.is_seeded()) == Some(false) {
-        seed_ids().await;
-    }
-
     let now = time();
     let batch = with_store(|store| {
         store.sweep(now);
@@ -422,15 +418,6 @@ async fn send_batch(sender: Principal, config: &Config, batch: &[Entry]) -> Outc
     match response.map(|reply| reply.candid::<ii::SendNotificationResult>()) {
         Ok(Ok(result)) => flush::outcome_of(result),
         Ok(Err(_)) | Err(_) => Outcome::Unreachable,
-    }
-}
-
-/// A random starting point for unkeyed ids, drawn once per install or upgrade.
-async fn seed_ids() {
-    let reply = Call::unbounded_wait(Principal::management_canister(), "raw_rand").await;
-
-    if let Ok(Ok(bytes)) = reply.map(|reply| reply.candid::<Vec<u8>>()) {
-        with_store(|store| store.seed(&bytes));
     }
 }
 

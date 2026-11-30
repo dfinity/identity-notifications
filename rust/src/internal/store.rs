@@ -59,16 +59,12 @@ pub struct OutboxState {
     /// [`STORAGE_FORMAT_VERSION`] once the maps are in it, `0` before.
     #[n(0)]
     pub storage_format_version: u32,
-    /// The id the next notification without a key gets, inside the keyless id
-    /// space.
-    #[n(1)]
-    pub next_unkeyed_notification_id: u64,
     /// What the content map holds, as the capacity ceiling counts it.
-    #[n(2)]
+    #[n(1)]
     pub stored_content_bytes: u64,
     /// Notifications Internet Identity has not accepted yet: waiting, parked
     /// or out with a batch.
-    #[n(3)]
+    #[n(2)]
     pub num_notifications_awaiting_acceptance: u64,
 }
 
@@ -275,9 +271,10 @@ pub struct Store {
     /// Why sending is stopped, and since when. Found again after an upgrade by
     /// the first send.
     misconfigured: Option<MisconfiguredSince>,
-    /// Whether `next_unkeyed_notification_id` has been drawn from randomness
-    /// since the canister was installed or upgraded.
-    is_seeded: bool,
+    /// The id the next notification without a key gets. It starts at the time
+    /// the canister starts, which is past every id an earlier install or
+    /// version handed out unless it sent more than one per nanosecond.
+    next_unkeyed_notification_id: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -300,7 +297,7 @@ impl Store {
     /// Where the cell names a format this version does not know, which a
     /// later version wrote: reading its maps could not succeed, and starting
     /// them empty would discard them.
-    pub fn new(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories) -> Self {
+    pub fn new(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories, now: u64) -> Self {
         let mut state = StableCell::init(manager.get(memories.state), OutboxState::default());
         let format = state.get().storage_format_version;
 
@@ -331,7 +328,7 @@ impl Store {
             state,
             batch_limit: BATCH_GUESS,
             misconfigured: None,
-            is_seeded: false,
+            next_unkeyed_notification_id: ids::keyless(now),
         }
     }
 
@@ -374,10 +371,8 @@ impl Store {
         let id = match notification.key.as_deref() {
             Some(key) => ids::keyed(recipient, key),
             None => {
-                let id = ids::keyless(self.state.get().next_unkeyed_notification_id);
-                self.update_state(|state| {
-                    state.next_unkeyed_notification_id = ids::keyless(id.wrapping_add(1));
-                });
+                let id = self.next_unkeyed_notification_id;
+                self.next_unkeyed_notification_id = ids::keyless(id.wrapping_add(1));
                 id
             }
         };
@@ -757,19 +752,6 @@ impl Store {
     /// Internet Identity took a batch, so nothing is misconfigured any more.
     pub fn clear_misconfigured(&mut self) {
         self.misconfigured = None;
-    }
-
-    pub fn is_seeded(&self) -> bool {
-        self.is_seeded
-    }
-
-    /// Moves the next unkeyed id to a random point of the keyless id space, so
-    /// two canisters sending for one origin do not hand out the same ids.
-    pub fn seed(&mut self, randomness: &[u8]) {
-        self.update_state(|state| {
-            state.next_unkeyed_notification_id = ids::seed_from(randomness);
-        });
-        self.is_seeded = true;
     }
 
     /// Counts an event in the hour a notification came in, which is the hour it
@@ -1161,7 +1143,6 @@ mod tests {
     fn the_outbox_state_round_trips() {
         let state = OutboxState {
             storage_format_version: STORAGE_FORMAT_VERSION,
-            next_unkeyed_notification_id: 2,
             stored_content_bytes: 3,
             num_notifications_awaiting_acceptance: 4,
         };
@@ -1419,7 +1400,7 @@ mod tests {
     /// runs in a test without a replica.
     fn store() -> Store {
         let manager = Box::leak(Box::new(MemoryManager::init(DefaultMemoryImpl::default())));
-        Store::new(manager, MEMORY_IDS)
+        Store::new(manager, MEMORY_IDS, 0)
     }
 
     /// Every drop the store has counted, in whichever hour.
@@ -1839,14 +1820,14 @@ mod tests {
     fn nothing_is_lost_across_a_reopen() {
         let manager = Box::leak(Box::new(MemoryManager::init(DefaultMemoryImpl::default())));
         let id = {
-            let mut store = Store::new(manager, MEMORY_IDS);
+            let mut store = Store::new(manager, MEMORY_IDS, 0);
             store.add(alice(), note("pending", Some("k"), None), HOUR, ROOMY, 0);
             store.record(HOUR, Event::Queued, 1);
             store.set_batch_limit(17);
             ids::keyed(alice(), "k")
         };
 
-        let reopened = Store::new(manager, MEMORY_IDS);
+        let reopened = Store::new(manager, MEMORY_IDS, 0);
         assert!(reopened.content_of(id).is_some(), "content survives");
         assert_eq!(reopened.backlog(), 1, "the outbox survives");
         assert_eq!(
@@ -1935,7 +1916,7 @@ mod tests {
         BTreeMap::<u64, EarlierValue, Memory>::init(manager.get(MEMORY_IDS.metrics))
             .insert(u64::MAX, EarlierValue(counters));
 
-        let mut store = Store::new(manager, MEMORY_IDS);
+        let mut store = Store::new(manager, MEMORY_IDS, 0);
 
         assert_eq!(
             store.state.get().storage_format_version,
@@ -1950,7 +1931,7 @@ mod tests {
             .is_some());
         assert_eq!(store.take(10).len(), 1, "sending works");
         assert_eq!(
-            Store::new(manager, MEMORY_IDS).backlog(),
+            Store::new(manager, MEMORY_IDS, 0).backlog(),
             1,
             "and the next upgrade reads it back"
         );

@@ -37,8 +37,8 @@ func note(title : Text, key : ?Text, urgency : ?{ #veryLow; #low; #normal; #high
 // The same key is the same notification: the second send replaces the first.
 do {
   let o = Outbox.empty();
-  let first = o.add(alice, note("one", ?"k", null), HOUR, 1_000_000, 0);
-  let second = o.add(alice, note("two", ?"k", null), HOUR, 1_000_000, 0);
+  let first = o.add(alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0);
+  let second = o.add(alice, note("two", ?"k", null), 0, HOUR, 1_000_000, 0);
 
   assert first == second;
   switch (o.contentOf(switch first { case (?id) id; case null (0 : Nat64) })) {
@@ -59,7 +59,7 @@ let everyKindOfValue : [(Text, Types.Value)] = [
 // Metadata is kept with the content, for the recipient's service worker.
 do {
   let o = Outbox.empty();
-  let added = o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, HOUR, 1_000_000, 0);
+  let added = o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, 0, HOUR, 1_000_000, 0);
 
   switch (o.contentOf(id(added))) {
     case (?content) assert content.metadata == ?everyKindOfValue;
@@ -71,7 +71,7 @@ do {
 // bytes, unread + one byte, offset + one byte, thread + id + 7.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, HOUR, 1_000_000, 0);
+  ignore o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, 0, HOUR, 1_000_000, 0);
 
   assert o.bytes == 1 + 1 + 64 + 9 + 9 + 7 + 7 + 9
 };
@@ -86,8 +86,8 @@ do {
     note("x", ?"x", null) with metadata = ?[("m", #Array([#Map([("n", #Text "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm")])]))]
   };
 
-  assert o.add(alice, heavy, HOUR, tiny, 0) == null;
-  assert o.add(alice, note("x", ?"x", null), HOUR, tiny, 0) != null
+  assert o.add(alice, heavy, 0, HOUR, tiny, 0) == null;
+  assert o.add(alice, note("x", ?"x", null), 0, HOUR, tiny, 0) != null
 };
 
 // Metadata nesting to the limit is kept, and deeper is refused.
@@ -103,8 +103,8 @@ do {
   };
   let o = Outbox.empty();
 
-  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT), HOUR, 1_000_000, 0) != null;
-  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT + 1), HOUR, 1_000_000, 0) == null
+  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT), 0, HOUR, 1_000_000, 0) != null;
+  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT + 1), 0, HOUR, 1_000_000, 0) == null
 };
 
 // Text that is not ASCII counts its UTF-8 bytes toward the ceiling, not its
@@ -114,18 +114,18 @@ do {
   let tiny = 100;
   let emoji = "🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝";
 
-  assert o.add(alice, { note("x", ?"m", null) with metadata = ?[("e", #Text emoji)] }, HOUR, tiny, 0) == null;
-  assert o.add(alice, note(emoji, ?"t", null), HOUR, tiny, 0) == null;
-  assert o.add(alice, { note("x", ?"b", null) with body = emoji }, HOUR, tiny, 0) == null;
-  assert o.add(alice, { note("x", ?"u", null) with url = ?emoji }, HOUR, tiny, 0) == null;
-  assert o.add(alice, note("x", ?"x", null), HOUR, tiny, 0) != null
+  assert o.add(alice, { note("x", ?"m", null) with metadata = ?[("e", #Text emoji)] }, 0, HOUR, tiny, 0) == null;
+  assert o.add(alice, note(emoji, ?"t", null), 0, HOUR, tiny, 0) == null;
+  assert o.add(alice, { note("x", ?"b", null) with body = emoji }, 0, HOUR, tiny, 0) == null;
+  assert o.add(alice, { note("x", ?"u", null) with url = ?emoji }, 0, HOUR, tiny, 0) == null;
+  assert o.add(alice, note("x", ?"x", null), 0, HOUR, tiny, 0) != null
 };
 
 // Urgency decides the lane, so a high-urgency notification leads a batch.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("campaign", ?"c", ?#veryLow), HOUR, 1_000_000, 0);
-  ignore o.add(alice, note("urgent", ?"u", ?#high), HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("campaign", ?"c", ?#veryLow), 0, HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("urgent", ?"u", ?#high), 0, HOUR, 1_000_000, 0);
 
   let batch = o.take(2);
   assert batch.size() == 2;
@@ -136,7 +136,7 @@ do {
 // it along with its content.
 do {
   let o = Outbox.empty();
-  let id = switch (o.add(alice, note("x", ?"k", null), 10 * HOUR, 1_000_000, 0)) {
+  let id = switch (o.add(alice, note("x", ?"k", null), 0, 10 * HOUR, 1_000_000, 0)) {
     case (?i) i;
     case null (0 : Nat64)
   };
@@ -162,7 +162,7 @@ do {
 // Deferral is not a refusal: the entry comes back when II asked for it.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("x", ?"k", null), 10 * HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("x", ?"k", null), 0, 10 * HOUR, 1_000_000, 0);
 
   let batch = o.take(10);
   o.defer(batch[0], 2 * HOUR);
@@ -181,13 +181,13 @@ do {
   let campaign = List.empty<Nat64>();
   var i = 0;
   while (i < 20) {
-    switch (o.add(alice, note("campaign", ?("c" # debug_show i), ?#veryLow), HOUR, room, 0)) {
+    switch (o.add(alice, note("campaign", ?("c" # debug_show i), ?#veryLow), 0, HOUR, room, 0)) {
       case (?id) campaign.add(id);
       case null {}
     };
     i += 1
   };
-  let urgent = o.add(alice, note("urgent", ?"u", ?#high), HOUR, room, 0);
+  let urgent = o.add(alice, note("urgent", ?"u", ?#high), 0, HOUR, room, 0);
 
   var kept = 0;
   for (id in campaign.values()) {
@@ -209,24 +209,24 @@ do {
   // Room for one notification and no more.
   let room = 100;
 
-  let filler = switch (o.add(alice, note("filler", ?"f", null), HOUR, room, 0)) {
+  let filler = switch (o.add(alice, note("filler", ?"f", null), 0, HOUR, room, 0)) {
     case (?id) id;
     case null (0 : Nat64)
   };
   let batch = o.take(10);
   o.settle(batch[0]);
 
-  assert o.add(alice, note("x", ?"x", null), HOUR, room, 0) == null;
+  assert o.add(alice, note("x", ?"x", null), 0, HOUR, room, 0) == null;
 
   // Past the filler's expiry there is room again, because a send sweeps.
-  assert o.add(alice, note("x", ?"x", null), 2 * HOUR, room, HOUR) != null;
+  assert o.add(alice, note("x", ?"x", null), 0, 2 * HOUR, room, HOUR) != null;
   assert not o.holds(filler)
 };
 
 // A deferral is not a refusal, so it does not spend the second attempt.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("x", ?"k", null), 30 * HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0);
 
   let first = o.take(10);
   o.defer(first[0], 2 * HOUR);
@@ -245,7 +245,7 @@ do {
 // gone once nothing can pull it.
 do {
   let o = Outbox.empty();
-  let id = switch (o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0)) {
+  let id = switch (o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0)) {
     case (?i) i;
     case null (0 : Nat64)
   };
@@ -265,7 +265,7 @@ do {
 // dismissed, until it expires; an expired one counts as a drop.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   o.dismiss(alice, "k");
 
   let (live, expired) = o.sendable(o.take(10), 0);
@@ -276,7 +276,7 @@ do {
   assert o.sweep(HOUR).size() == 0;
   assert not o.holds(x);
 
-  ignore o.add(alice, note("y", ?"j", null), HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("y", ?"j", null), 0, HOUR, 1_000_000, 0);
   let (none, one) = o.sendable(o.take(10), HOUR);
   assert none.size() == 0;
   assert one.size() == 1;
@@ -294,7 +294,7 @@ func dismissed(o : Outbox.State, id : Nat64) : Bool = switch (o.contentOf(id)) {
 // the device woken for it, and goes once it expires.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   o.settle(o.take(10)[0]);
 
   o.dismiss(alice, "k");
@@ -308,7 +308,7 @@ do {
 // Dismissed while out with a batch, it is accepted as dismissed.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   let batch = o.take(10);
 
   o.dismiss(alice, "k");
@@ -321,7 +321,7 @@ do {
 // second attempt, and that is not a delivery failure.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   let batch = o.take(10);
   o.dismiss(alice, "k");
   assert o.park(batch[0], 0);
@@ -338,7 +338,7 @@ do {
 // A dismissed retry found past its expiry is no drop.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0);
   assert o.park(o.take(10)[0], 0);
   o.promote(HOUR);
   let retry = o.take(10);
@@ -353,7 +353,7 @@ do {
 // A dismissed notification Internet Identity took is no drop when it expires.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0);
   o.settle(o.take(10)[0]);
   o.dismiss(alice, "k");
 
@@ -363,7 +363,7 @@ do {
 // A notification dismissed during its second attempt is no drop.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("x", ?"k", null), 30 * HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0);
   assert o.park(o.take(10)[0], 0);
   o.promote(30 * HOUR - 1);
   let second = o.take(10);
@@ -377,9 +377,9 @@ do {
 // A resend of a waiting notification updates it in place.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
 
-  ignore o.add(alice, note("y", ?"k", null), 2 * HOUR, 1_000_000, MINUTE);
+  ignore o.add(alice, note("y", ?"k", null), 0, 2 * HOUR, 1_000_000, MINUTE);
 
   assert o.backlog() == 1;
   let batch = o.take(10);
@@ -395,10 +395,10 @@ do {
 // A resend of a parked notification keeps its retry state.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   assert o.park(o.take(10)[0], 0);
 
-  ignore o.add(alice, note("y", ?"k", null), HOUR, 1_000_000, MINUTE);
+  ignore o.add(alice, note("y", ?"k", null), 0, HOUR, 1_000_000, MINUTE);
 
   o.promote(HOUR - 1);
   let second = o.take(10);
@@ -411,11 +411,11 @@ do {
 // settle.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   let earlier = o.take(10);
   assert o.markReceived(x);
 
-  ignore o.add(alice, note("y", ?"k", null), 2 * HOUR, 1_000_000, HOUR / 2);
+  ignore o.add(alice, note("y", ?"k", null), 0, 2 * HOUR, 1_000_000, HOUR / 2);
   o.settle(earlier[0]);
 
   assert o.backlog() == 1;
@@ -429,11 +429,11 @@ do {
 // A resend after Internet Identity took it is a new send.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   o.settle(o.take(10)[0]);
   assert o.markReceived(x);
 
-  ignore o.add(alice, note("y", ?"k", null), 3 * HOUR, 1_000_000, 2 * HOUR);
+  ignore o.add(alice, note("y", ?"k", null), 0, 3 * HOUR, 1_000_000, 2 * HOUR);
 
   let resend = o.take(10);
   assert resend.size() == 1;
@@ -444,11 +444,11 @@ do {
 // Sending again after a dismissal is a live notification.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   o.settle(o.take(10)[0]);
   o.dismiss(alice, "k");
 
-  ignore o.add(alice, note("y", ?"k", null), HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("y", ?"k", null), 0, HOUR, 1_000_000, 0);
 
   assert o.holds(x);
   assert not dismissed(o, x)
@@ -458,11 +458,11 @@ do {
 // window it asks for rather than being stuck with the first send's.
 do {
   let o = Outbox.empty();
-  let id = o.add(alice, note("one", ?"k", null), MINUTE, 1_000_000, 0);
+  let id = o.add(alice, note("one", ?"k", null), 0, MINUTE, 1_000_000, 0);
   let batch = o.take(1);
   o.defer(batch[0], 2 * MINUTE);
 
-  ignore o.add(alice, note("two", ?"k", null), 5 * MINUTE, 1_000_000, MINUTE);
+  ignore o.add(alice, note("two", ?"k", null), 0, 5 * MINUTE, 1_000_000, MINUTE);
   // Due by the expiry of the window it was deferred in.
   assert o.nextDue() == ?MINUTE;
 
@@ -480,11 +480,11 @@ do {
 // refused in: a dormant recipient costs an app one round of refusals.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("one", ?"k", null), MINUTE, 1_000_000, 0);
+  ignore o.add(alice, note("one", ?"k", null), 0, MINUTE, 1_000_000, 0);
   let batch = o.take(1);
   assert o.park(batch[0], 0);
 
-  ignore o.add(alice, note("two", ?"k", null), 5 * MINUTE, 1_000_000, MINUTE);
+  ignore o.add(alice, note("two", ?"k", null), 0, 5 * MINUTE, 1_000_000, MINUTE);
   o.promote(MINUTE);
 
   let (live, expired) = o.sendable(o.take(1), MINUTE + 1);
@@ -498,7 +498,7 @@ do {
   let o = Outbox.empty();
   assert o.nextDue() == null;
 
-  ignore o.add(alice, note("one", ?"k", null), HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0);
   assert o.nextDue() == ?0;
 
   let batch = o.take(1);
@@ -511,8 +511,8 @@ do {
 // notifications, each answerable only to its own.
 do {
   let o = Outbox.empty();
-  let hers = id(o.add(alice, note("one", ?"k", null), HOUR, 1_000_000, 0));
-  let his = id(o.add(bob, note("one", ?"k", null), HOUR, 1_000_000, 0));
+  let hers = id(o.add(alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
+  let his = id(o.add(bob, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
 
   assert hers != his;
   switch (o.entryOf(hers)) {
@@ -540,7 +540,7 @@ do {
   let o = Outbox.empty();
   let size = 66;
   let room = 4 * size;
-  func add(key : Text, urgency : { #veryLow; #low; #normal; #high }, expiresAt : Int) : Nat64 = id(o.add(alice, note("x", ?key, ?urgency), expiresAt, room, 0));
+  func add(key : Text, urgency : { #veryLow; #low; #normal; #high }, expiresAt : Int) : Nat64 = id(o.add(alice, note("x", ?key, ?urgency), 0, expiresAt, room, 0));
 
   let parked = add("parked", #veryLow, 2 * HOUR);
   o.defer(o.take(10)[0], HOUR / 60);
@@ -565,7 +565,7 @@ do {
 // A deferral past the expiry is due at the expiry.
 do {
   let o = Outbox.empty();
-  ignore o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0);
+  ignore o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0);
 
   o.defer(o.take(1)[0], 2 * HOUR);
 
@@ -575,7 +575,7 @@ do {
 // A receipt during the second attempt settles it rather than dropping it.
 do {
   let o = Outbox.empty();
-  let notification = id(o.add(alice, note("x", ?"k", null), 30 * HOUR, 1_000_000, 0));
+  let notification = id(o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0));
   assert o.park(o.take(10)[0], 0);
   o.promote(30 * HOUR - 1);
   let second = o.take(10);

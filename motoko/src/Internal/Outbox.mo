@@ -66,8 +66,6 @@ module {
     entries : Map.Map<Nat64, Entry>;
     /// Taken from its lane and not yet placed by Internet Identity's answer.
     inFlight : Set.Set<Nat64>;
-    var counter : Nat64;
-    var idSeed : Nat64;
     var bytes : Nat;
     var queued : Nat
   };
@@ -79,8 +77,6 @@ module {
     content = Map.empty<Nat64, Types.Content>();
     entries = Map.empty<Nat64, Entry>();
     inFlight = Set.empty<Nat64>();
-    var counter = 0;
-    var idSeed = 0;
     var bytes = 0;
     var queued = 0
   };
@@ -94,13 +90,14 @@ module {
 
   public func soonestExpiry(a : Entry, b : Entry) : Order.Order = Int.compare(a.expiresAt, b.expiresAt);
 
-  /// Adds a notification, or replaces the one its key already names. `null`
-  /// when the capacity ceiling refused it, or its metadata nests deeper than
-  /// `METADATA_DEPTH_LIMIT`.
+  /// Adds a notification, or replaces the one its key already names. One
+  /// without a key takes `keylessId`. `null` when the capacity ceiling refused
+  /// it, or its metadata nests deeper than `METADATA_DEPTH_LIMIT`.
   public func add(
     self : State,
     recipient : Principal,
     notification : Types.Notification,
+    keylessId : Nat64,
     defaultExpiry : Time.Time,
     capacityBytes : Nat,
     now : Time.Time
@@ -114,10 +111,7 @@ module {
 
     let id = switch (notification.key) {
       case (?key) Ids.keyed(recipient, key);
-      case null {
-        self.counter += 1;
-        Ids.keyless(self.idSeed, self.counter)
-      }
+      case null keylessId
     };
 
     let content : Types.Content = {
@@ -373,11 +367,6 @@ module {
   func isLive(self : State, id : Nat64) : Bool = switch (self.content.get(Nat64.compare, id)) {
     case (?content) not content.dismissed;
     case null false
-  };
-
-  /// Once only, from the first flush.
-  public func seed(self : State, randomness : Blob) {
-    if (self.idSeed == 0) self.idSeed := Ids.seedFrom(randomness)
   };
 
   /// When the second attempt a refusal earns is made: late enough to leave the

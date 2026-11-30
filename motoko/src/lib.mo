@@ -7,6 +7,7 @@ import CallerInfo "Internal/CallerInfo";
 import Config "Internal/Config";
 import Flush "Internal/Flush";
 import II "Internal/II";
+import Ids "Internal/Ids";
 import Metrics "Internal/Metrics";
 import Outbox "Internal/Outbox";
 import State "State";
@@ -52,9 +53,11 @@ mixin<system>(state : State.State) {
   /// Read again on an upgrade, so a canister takes the environment it came
   /// back with.
   transient let configured = Config.read<system>();
-  transient let randomness = actor "aaaaa-aa" : actor {
-    raw_rand : () -> async Blob
-  };
+
+  /// The id the next notification without a key gets. It starts at the time
+  /// the canister starts, which is past every id an earlier install or version
+  /// handed out unless it sent more than one per nanosecond.
+  transient var nextUnkeyedId : Nat64 = Ids.keyless(Int.abs(Time.now()).toNat64());
 
   /// The wake-up that is set, and when it fires, so a nearer one can take its
   /// place. Transient because a timer does not survive an upgrade: a canister
@@ -90,9 +93,12 @@ mixin<system>(state : State.State) {
             countAsk(hour, notification.funnel, #dropped);
             return
           };
+          let keylessId = nextUnkeyedId;
+          if (notification.key == null) nextUnkeyedId := Ids.keyless(keylessId +% 1);
           let added = state.outbox.add(
             recipient,
             notification,
+            keylessId,
             now + II_DEFAULT_RETENTION,
             config.capacityBytes,
             now
@@ -265,13 +271,6 @@ mixin<system>(state : State.State) {
       case (#ok(c)) c
     };
     let ?signer = sender(config) else { note(#sender); return };
-
-    if (not state.seeded) {
-      state.seeded := true;
-      try {
-        state.outbox.seed(await randomness.raw_rand())
-      } catch (_) {}
-    };
 
     let now = Time.now();
     // Internet Identity held them and no channel ever showed them, which is the

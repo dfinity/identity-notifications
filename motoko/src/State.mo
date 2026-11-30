@@ -25,16 +25,13 @@ module {
     /// What Internet Identity accepts in one call.
     var batchLimit : Nat;
     /// Why sending is stopped, and since when.
-    var misconfigured : ?{ why : Types.Misconfigured; since : Time.Time };
-    /// Whether the outbox has taken its random id offset.
-    var seeded : Bool
+    var misconfigured : ?{ why : Types.Misconfigured; since : Time.Time }
   };
 
   public func initState() : State = {
     outbox = Outbox.empty();
     pipeline = Metrics.empty();
     var batchLimit = BATCH_GUESS;
-    var misconfigured = null;
-    var seeded = false
+    var misconfigured = null
   }
 }

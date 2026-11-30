@@ -56,7 +56,7 @@ func message(key : Text, urgency : ?Types.Urgency, expiresAt : ?Int) : Types.Not
 };
 
 func send(w : World, to : Principal, note : Types.Notification, now : Int) {
-  ignore w.outbox.add(to, note, now + RETENTION, CAPACITY, now)
+  ignore w.outbox.add(to, note, 0, now + RETENTION, CAPACITY, now)
 };
 
 /// One flush: what Internet Identity would answer, applied the way the mixin
@@ -303,6 +303,7 @@ do {
     ignore w.outbox.add(
       user(0),
       message("camp-" # i.toText(), ?#veryLow, null),
+      0,
       HOUR + RETENTION,
       tiny,
       HOUR
@@ -312,6 +313,7 @@ do {
   let urgent = w.outbox.add(
     user(0),
     message("urgent", ?#high, null),
+    0,
     HOUR + RETENTION,
     tiny,
     HOUR
