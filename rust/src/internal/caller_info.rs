@@ -9,8 +9,6 @@ use candid::Principal;
 
 const DOMAIN: &str = "notification-sender-info";
 
-/// `<domain><origin><account>`, each length-prefixed, as Internet Identity
-/// signs it.
 /// Whether a call may read a notification for `recipient` and report it
 /// received or opened: Internet Identity pulling it for that account
 /// (`signed_account`, from the caller info), or the recipient calling as
@@ -23,6 +21,8 @@ pub fn may_read(
     signed_account == Some(recipient) || (caller == recipient && caller != Principal::anonymous())
 }
 
+/// `<domain><origin><account>`, each length-prefixed, as Internet Identity
+/// signs it.
 pub fn decode(info: &[u8]) -> Option<SenderInfo> {
     let mut rest = info;
 
