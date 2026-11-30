@@ -195,10 +195,16 @@ module {
   };
 
   /// One more attempt, later in the notification's window. `false` when this
-  /// was that attempt and the notification is now dropped. One a channel
-  /// reported showing while its batch was out was delivered after all: it is
-  /// settled as accepted, and its content stays until it expires.
+  /// was that attempt and the notification is now dropped, which is the
+  /// caller's to count. One a channel reported showing while its batch was out
+  /// was delivered after all: it is settled as accepted, and its content stays
+  /// until it expires. One the app dismissed is not tried again, and its
+  /// cancellation is no drop.
   public func park(self : State, entry : Entry, now : Time.Time) : Bool {
+    if (isDismissed(self, entry.id)) {
+      forget(self, entry.id);
+      return true
+    };
     if (entry.retried) {
       if (entry.received) {
         settle(self, entry);
@@ -259,7 +265,11 @@ module {
     let expired = List.empty<Entry>();
 
     for (entry in batch.values()) {
-      if (entry.expiresAt <= now) {
+      // A dismissal first: one the app cancelled is no drop, whether or not its
+      // window has closed since.
+      if (isDismissed(self, entry.id)) {
+        forget(self, entry.id)
+      } else if (entry.expiresAt <= now) {
         forget(self, entry.id);
         expired.add(entry)
       } else if (isLive(self, entry.id)) {
@@ -275,13 +285,15 @@ module {
   /// Drops what an expired notification was still holding. Internet Identity
   /// will not pull content it can no longer deliver.
   /// Returns what expired without any channel having shown it, which is the
-  /// delivery pipeline's quietest loss and the caller's to count.
+  /// delivery pipeline's quietest loss and the caller's to count. One the app
+  /// dismissed was not meant to be shown, and is not returned.
   public func sweep(self : State, now : Time.Time) : [Entry] {
     let expired = due(self.accepted, now);
+    let lost = expired.filter<Entry>(func(entry) = not entry.received and not isDismissed(self, entry.id));
     for (entry in expired.values()) {
       forget(self, entry.id)
     };
-    expired.filter<Entry>(func(entry) = not entry.received)
+    lost
   };
 
   /// The app says this no longer needs anyone's attention. Still waiting in
@@ -343,6 +355,12 @@ module {
   public func backlog(self : State) : Nat = self.queued;
 
   /// Content the app has not dismissed, so still worth sending.
+  /// Whether the app dismissed this notification since it was sent.
+  func isDismissed(self : State, id : Nat64) : Bool = switch (self.content.get(Nat64.compare, id)) {
+    case (?content) content.dismissed;
+    case null false
+  };
+
   func isLive(self : State, id : Nat64) : Bool = switch (self.content.get(Nat64.compare, id)) {
     case (?content) not content.dismissed;
     case null false

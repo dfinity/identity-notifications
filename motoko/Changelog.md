@@ -22,6 +22,9 @@
   none. One still waiting in the outbox leaves it as before, and one dismissed
   while it waits for a second attempt is never sent and not counted as
   dropped. Sending again under its key makes it live again.
+* A dismissed notification is never counted as dropped: not when it expires
+  after Internet Identity took it, not when a retry finds it past its expiry,
+  and not when the attempt it was dismissed during fails.
 * A notification can carry `metadata` for the app's own service worker, such
   as the id of the user who sent a message so it can draw their avatar: an
   ICRC-3 map of names to `Types.Value`s, so typed values and binary data need

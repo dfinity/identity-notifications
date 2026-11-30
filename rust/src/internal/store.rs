@@ -660,25 +660,32 @@ impl Store {
         self.place(*entry, keys::ACCEPTED, entry.expires_at);
     }
 
-    /// One more attempt, later in the notification's window. `false` when this
-    /// was that attempt and the notification is now dropped. One a channel
-    /// reported showing while its batch was out was delivered after all: it is
-    /// settled as accepted, and its content stays until it expires.
-    pub fn park(&mut self, mut entry: Entry, now: u64) -> bool {
+    /// One more attempt, later in the notification's window. Where this was
+    /// that attempt, the notification is dropped, and counted as dropped. One
+    /// a channel reported showing while its batch was out was delivered after
+    /// all: it is settled as accepted, and its content stays until it expires.
+    /// One the app dismissed is not tried again, and its cancellation is no
+    /// drop.
+    pub fn park(&mut self, mut entry: Entry, now: u64) {
+        if self.is_dismissed(entry.id) {
+            self.unplace(entry.id);
+            self.release(entry.id);
+            return;
+        }
         if entry.retried {
             if self.is_received(&entry) {
                 self.settle(&entry);
-                return true;
+                return;
             }
+            self.record_for(&entry, Event::Dropped, 1);
             self.unplace(entry.id);
             self.release(entry.id);
-            return false;
+            return;
         }
 
         entry.retried = true;
         entry.due_at = retry_at(now, entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
-        true
     }
 
     /// Internet Identity asked for this one later, or the application's
@@ -706,22 +713,22 @@ impl Store {
         let mut expired = 0;
 
         for entry in batch {
-            if entry.expires_at <= now {
+            // A dismissal first: one the app cancelled is no drop, whether or
+            // not its window has closed since.
+            if self.is_dismissed(entry.id) {
+                self.unplace(entry.id);
+                self.release(entry.id);
+            } else if entry.expires_at <= now {
                 // Its window closed with Internet Identity never having taken
                 // it, which is the cohort it came in with losing one.
                 self.record_for(&entry, Event::Dropped, 1);
                 self.unplace(entry.id);
                 self.release(entry.id);
                 expired += 1;
-            } else if self
-                .content
-                .get(&entry.id)
-                .is_some_and(|StoredContent(content)| !content.dismissed)
-            {
+            } else if self.content.contains_key(&entry.id) {
                 live.push(entry);
             } else {
                 self.unplace(entry.id);
-                self.release(entry.id);
             }
         }
 
@@ -742,8 +749,9 @@ impl Store {
 
         for entry in expired {
             // Internet Identity held it and no channel ever showed it, which is
-            // the delivery pipeline's quietest loss.
-            if !entry.received {
+            // the delivery pipeline's quietest loss. One the app dismissed was
+            // not meant to be shown.
+            if !entry.received && !self.is_dismissed(entry.id) {
                 self.record_for(&entry, Event::Dropped, 1);
             }
             self.unplace(entry.id);
@@ -1051,6 +1059,13 @@ impl Store {
                     Some(Row::Entry(live)) if live.received
                 )
             })
+    }
+
+    /// Whether the app dismissed this notification since it was sent.
+    fn is_dismissed(&self, id: NotificationId) -> bool {
+        self.content
+            .get(&id)
+            .is_some_and(|StoredContent(content)| content.dismissed)
     }
 
     fn slot_of(&self, id: NotificationId) -> Option<Slot> {
@@ -1542,6 +1557,15 @@ mod tests {
         Store::new(manager, MEMORY_IDS)
     }
 
+    /// Every drop the store has counted, in whichever hour.
+    fn dropped(store: &Store) -> u64 {
+        store
+            .hours()
+            .iter()
+            .map(|bucket| bucket.counts.dropped)
+            .sum()
+    }
+
     fn alice() -> Principal {
         Principal::from_text("un4fu-tqaaa-aaaab-qadjq-cai").unwrap()
     }
@@ -1631,7 +1655,8 @@ mod tests {
             .unwrap();
 
         let first = store.take(10);
-        assert!(store.park(first[0], 0));
+        store.park(first[0], 0);
+        assert_eq!(store.backlog(), 1, "parked, not dropped");
 
         store.promote(HOUR);
         assert!(store.take(10).is_empty(), "not due yet");
@@ -1643,12 +1668,10 @@ mod tests {
             second[0].due_at < second[0].expires_at,
             "the attempt lands before the expiry it is for"
         );
-        assert!(
-            !store.park(second[0], 20 * HOUR),
-            "a second refusal drops it"
-        );
-        assert!(store.content_of(id).is_none());
+        store.park(second[0], 20 * HOUR);
+        assert!(store.content_of(id).is_none(), "a second refusal drops it");
         assert_eq!(store.backlog(), 0);
+        assert_eq!(store.hours()[0].counts.dropped, 1, "counted once");
     }
 
     #[test]
@@ -1761,12 +1784,12 @@ mod tests {
             .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
             .unwrap();
         let first = store.take(10).pop().unwrap();
-        assert!(store.park(first, 0));
+        store.park(first, 0);
         store.promote(30 * HOUR - 1);
         let second = store.take(10).pop().unwrap();
 
         assert!(store.mark_received(id), "a channel shows it mid-call");
-        assert!(store.park(second, 30 * HOUR - 1), "delivered, not dropped");
+        store.park(second, 30 * HOUR - 1);
 
         assert!(store.holds(id), "kept for the devices still to pull it");
         assert_eq!(store.backlog(), 0, "nothing left to send");
@@ -1868,14 +1891,13 @@ mod tests {
 
         let deferred = store.take(10);
         assert_eq!(deferred.len(), 1, "a deferral comes back when asked for");
-        assert!(
-            store.park(deferred[0], 2 * HOUR),
-            "the attempt is still there"
-        );
+        store.park(deferred[0], 2 * HOUR);
+        assert_eq!(store.backlog(), 1, "the attempt is still there");
 
         store.promote(30 * HOUR);
         let last = store.take(10);
-        assert!(!store.park(last[0], 25 * HOUR), "and only one of them");
+        store.park(last[0], 25 * HOUR);
+        assert_eq!(store.backlog(), 0, "and only one of them");
     }
 
     #[test]
@@ -2231,7 +2253,7 @@ mod tests {
             .unwrap();
         let batch = store.take(10);
         store.dismiss(alice(), "k");
-        assert!(store.park(batch[0], 0));
+        store.park(batch[0], 0);
 
         store.promote(HOUR);
         let retry = store.take(10);
@@ -2240,6 +2262,52 @@ mod tests {
         assert!(live.is_empty());
         assert_eq!(expired, 0, "a dismissal is not a delivery failure");
         assert!(!store.holds(id));
+    }
+
+    #[test]
+    fn a_dismissed_retry_found_past_its_expiry_is_no_drop() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let first = store.take(10)[0];
+        store.park(first, 0);
+        store.promote(HOUR);
+        let retry = store.take(10);
+        store.dismiss(alice(), "k");
+
+        let (live, expired) = store.sendable(retry, HOUR);
+
+        assert!(live.is_empty());
+        assert_eq!(expired, 0);
+        assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_dismissed_notification_internet_identity_took_expiring_is_no_drop() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let batch = store.take(10);
+        store.settle(&batch[0]);
+        store.dismiss(alice(), "k");
+
+        store.sweep(HOUR);
+
+        assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_notification_dismissed_during_its_second_attempt_is_no_drop() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0);
+        let first = store.take(10)[0];
+        store.park(first, 0);
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10)[0];
+
+        store.dismiss(alice(), "k");
+        store.park(second, 30 * HOUR - 1);
+
+        assert_eq!(store.backlog(), 0, "not tried again");
+        assert_eq!(dropped(&store), 0);
     }
 
     #[test]

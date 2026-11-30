@@ -9,6 +9,9 @@
   Only the recipient reads a dismissed notification; Internet Identity's pull
   finds none, as before. One still waiting in the outbox is never sent, as
   before.
+* A dismissed notification is never counted as dropped: not when it expires
+  after Internet Identity took it, not when a retry finds it past its expiry,
+  and not when the attempt it was dismissed during fails.
 * Breaking change: `Content` has a new field, `dismissed`, so code that builds
   one names it too.
 * A notification can carry `metadata` for the app's own service worker, such

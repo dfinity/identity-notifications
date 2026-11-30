@@ -332,6 +332,45 @@ do {
   assert o.backlog() == 0
 };
 
+// A dismissed retry found past its expiry is no drop.
+do {
+  let o = Outbox.empty();
+  ignore o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0);
+  assert o.park(o.take(10)[0], 0);
+  o.promote(HOUR);
+  let retry = o.take(10);
+  o.dismiss(alice, "k");
+
+  let (live, expired) = o.sendable(retry, HOUR);
+
+  assert live.size() == 0;
+  assert expired.size() == 0
+};
+
+// A dismissed notification Internet Identity took is no drop when it expires.
+do {
+  let o = Outbox.empty();
+  ignore o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0);
+  o.settle(o.take(10)[0]);
+  o.dismiss(alice, "k");
+
+  assert o.sweep(HOUR).size() == 0
+};
+
+// A notification dismissed during its second attempt is no drop.
+do {
+  let o = Outbox.empty();
+  ignore o.add(alice, note("x", ?"k", null), 30 * HOUR, 1_000_000, 0);
+  assert o.park(o.take(10)[0], 0);
+  o.promote(30 * HOUR - 1);
+  let second = o.take(10);
+
+  o.dismiss(alice, "k");
+
+  assert o.park(second[0], 30 * HOUR - 1);
+  assert o.backlog() == 0
+};
+
 // Sending again after a dismissal is a live notification.
 do {
   let o = Outbox.empty();
