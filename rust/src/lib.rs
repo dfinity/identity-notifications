@@ -389,8 +389,10 @@ async fn flush_once() {
         }
         NotAuthorized => note(Misconfigured::NotAuthorizedSender, now),
         FrontendNotListed => note(Misconfigured::NotListedFrontend, now),
-        Answered(_) => {
-            with_store(|store| store.clear_misconfigured());
+        Answered(not_accepted) => {
+            if flush::has_accepted(&batch, not_accepted) {
+                with_store(|store| store.clear_misconfigured());
+            }
         }
         Unreachable => {}
     }

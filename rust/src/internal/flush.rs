@@ -102,6 +102,16 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
     }
 }
 
+/// Whether Internet Identity accepted any notification of the batch, which is
+/// what confirms the application's configuration. It answers with every entry
+/// deferred while it is still fetching the application's sender list, which
+/// confirms nothing.
+pub fn has_accepted(batch: &[Entry], not_accepted: &[ii::NotAccepted]) -> bool {
+    batch
+        .iter()
+        .any(|entry| !not_accepted.iter().any(|refused| refused.id == entry.id))
+}
+
 /// What Internet Identity's answer to a send means for the batch.
 pub fn outcome_of(result: ii::SendNotificationResult) -> Outcome {
     use ii::SendNotificationError::*;

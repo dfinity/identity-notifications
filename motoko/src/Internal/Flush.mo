@@ -109,6 +109,18 @@ module {
     }
   };
 
+  /// Whether Internet Identity accepted any notification of the batch, which is
+  /// what confirms the application's configuration. It answers with every
+  /// entry deferred while it is still fetching the application's sender list,
+  /// which confirms nothing.
+  public func hasAccepted(batch : [Outbox.Entry], notAccepted : [II.NotAccepted]) : Bool {
+    batch.any(
+      func(entry : Outbox.Entry) : Bool = not notAccepted.any(
+        func(refused : II.NotAccepted) : Bool = refused.id == entry.id
+      )
+    )
+  };
+
   /// What Internet Identity's answer to a send means for the batch.
   public func outcomeOf(
     result : {

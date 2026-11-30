@@ -7,7 +7,7 @@ use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
 use ic_stable_structures::DefaultMemoryImpl;
 use identity_notifications::internal::flush::{self, Outcome};
 use identity_notifications::internal::ii;
-use identity_notifications::internal::store::{Event, Store};
+use identity_notifications::internal::store::{Entry, Event, Store};
 use identity_notifications::{Memories, Notification, Urgency};
 use std::collections::HashMap;
 
@@ -430,6 +430,28 @@ fn a_batch_refused_for_an_unlisted_sender_waits_without_spending_its_retry() {
     );
     assert_eq!(world.store.backlog(), 1, "a second refusal drops nothing");
     assert_eq!(world.dropped(), 0);
+}
+
+#[test]
+fn only_an_accepted_notification_confirms_the_configuration() {
+    let mut world = World::new(10);
+    world.send(user(0), message("a", None), HOUR);
+    world.send(user(1), message("b", None), HOUR);
+    world.store.promote(HOUR);
+    let batch = world.store.take(10);
+    let deferred = |entry: &Entry| ii::NotAccepted {
+        id: entry.id,
+        recipient: entry.recipient,
+        reason: ii::NotAcceptedReason::Deferred {
+            retry_after: HOUR + MINUTE,
+        },
+    };
+
+    let every_entry_deferred: Vec<ii::NotAccepted> = batch.iter().map(deferred).collect();
+    assert!(!flush::has_accepted(&batch, &every_entry_deferred));
+
+    let one_accepted: Vec<ii::NotAccepted> = batch[1..].iter().map(deferred).collect();
+    assert!(flush::has_accepted(&batch, &one_accepted));
 }
 
 #[test]

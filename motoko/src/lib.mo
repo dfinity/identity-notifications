@@ -297,8 +297,9 @@ mixin<system>() {
       case (#tooMany(limit)) batchLimit := limit;
       case (#notAuthorized) note(#notAuthorizedSender);
       case (#frontendNotListed) note(#notListedFrontend);
-      // Internet Identity took the batch, so nothing is misconfigured any more.
-      case (#answered(_)) misconfigured := null;
+      // Internet Identity took a notification, so nothing is misconfigured any
+      // more.
+      case (#answered(notAccepted)) if (Flush.hasAccepted(batch, notAccepted)) misconfigured := null;
       case (#unreachable) {}
     };
 

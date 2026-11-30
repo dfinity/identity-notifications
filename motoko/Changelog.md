@@ -23,8 +23,10 @@
   without spending the notification's second attempt. Only the application's
   operator can fix either, so the calls in between spent cycles on the same
   answer.
-* `misconfigured` is cleared once Internet Identity accepts a batch, so
-  `metrics()` stops reporting a misconfiguration the operator has fixed.
+* `misconfigured` is cleared once Internet Identity accepts a notification, so
+  `metrics()` stops reporting a misconfiguration the operator has fixed. A
+  batch it defers whole, as it does while it fetches the application's sender
+  list, confirms nothing and leaves it reported.
 * At the capacity ceiling, a notification waiting for a later attempt is shed
   along with those waiting to be sent: the lowest urgency first, and within it
   the soonest to expire. A backlog parked by a refused configuration no longer

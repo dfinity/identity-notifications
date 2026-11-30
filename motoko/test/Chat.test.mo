@@ -414,6 +414,23 @@ do {
   }
 };
 
+// Only an accepted notification confirms the configuration: Internet Identity
+// defers every entry while it is still fetching the sender list.
+do {
+  let w = world(10);
+  send(w, user(0), message("a", null, null), HOUR);
+  send(w, user(1), message("b", null, null), HOUR);
+  let batch = w.outbox.take(10);
+  func deferred(entry : Outbox.Entry) : II.NotAccepted = {
+    id = entry.id;
+    recipient = entry.recipient;
+    reason = #Deferred { retry_after = Int.abs(HOUR + MINUTE).toNat64() }
+  };
+
+  assert not Flush.hasAccepted(batch, batch.map(deferred));
+  assert Flush.hasAccepted(batch, [deferred(batch[1])])
+};
+
 // A send names the derivation origin only where one is configured.
 do {
   let w = world(10);
