@@ -198,19 +198,29 @@ sequenceDiagram
     rect rgba(249,115,22,0.16)
         Push-)SW: push { anchor_number, browser_id, inbox_notification_id }
     end
+    Note over SW,App: first, before anything is shown, at most two seconds
+    loop each app notification on screen, with its own delegation
+        rect rgba(34,197,94,0.16)
+            SW->>App: _internet_identity_notification_content(its id)
+            App-->>SW: { ..., dismissed } or null
+        end
+        opt dismissed or expired
+            SW->>User: close it
+        end
+    end
     rect rgba(59,130,246,0.14)
         SW->>II: browser_get_notification({ anchor_number,<br/>browser_id, inbox_notification_id }), signed by the browser
         II-->>SW: Ok({ notification: [{ origin, account_number, canister_id, id }] })
     end
 
     opt no pull delegation held for this origin and account
-        SW->>User: placeholder notification
         rect rgba(59,130,246,0.14)
             SW->>II: prepare_notification_delegation({ anchor_number,<br/>origin, account_number, session_key })
             II-->>SW: Ok({ user_key, expiration, sender_info })
             SW->>II: get_notification_delegation({ anchor_number,<br/>origin, account_number, session_key, expiration })
             II-->>SW: Ok({ signed_delegation, sender_info_signature })
         end
+        Note over SW: the mint is raced against eight seconds. Only past that,<br/>a placeholder shows, replaced in this same wake-up once the mint lands
     end
 
     rect rgba(34,197,94,0.16)
@@ -221,15 +231,6 @@ sequenceDiagram
             SW->>User: close any copy on screen, by its tag
         else
             App-->>SW: { title, body, url, metadata, dismissed }
-        end
-    end
-    loop each other notification of this app still on screen
-        rect rgba(34,197,94,0.16)
-            SW->>App: _internet_identity_notification_content(its id)
-            App-->>SW: { ..., dismissed } or null
-        end
-        opt dismissed or expired
-            SW->>User: close it
         end
     end
     alt dismissed
@@ -266,10 +267,14 @@ Notes:
   lead the title, so an app cannot pose as another in its own text.
 - Internet Identity's worker gets the metadata with the rest of the content,
   and has no use for it.
+- One wake-up does the whole job: mint the delegation where none is held,
+  fetch the content, show it. A placeholder appears only when the mint takes
+  longer than eight seconds, or when the wake-up would otherwise leave nothing
+  on screen.
 - A dismissal reaches a device only with its next wake-up, since nothing is
   pushed for the dismissal itself. On every wake-up, before it shows anything,
-  the worker asks for each of the app's notifications still on screen and
-  closes those the app dismissed or that expired. It asks first because on
+  the worker asks the app about each notification of its own still on screen,
+  and closes those the app dismissed or that expired. It asks first because on
   Chrome, listing notifications right after showing one leaves the new one
   unclickable.
 - A wake-up for a notification already dismissed shows nothing where the
@@ -304,6 +309,16 @@ sequenceDiagram
         Push-)SW: push { inbox_notification_id }
     end
     Note over SW: authClient.fetchNotificationPayload(event)
+    Note over SW,App: first, before anything is shown
+    loop each of the app's notifications on screen
+        rect rgba(34,197,94,0.16)
+            SW->>App: _internet_identity_notification_content(its id), as Bob
+            App-->>SW: { ..., dismissed } or null
+        end
+        opt dismissed or expired
+            SW->>User: close it
+        end
+    end
     rect rgba(59,130,246,0.14)
         SW->>II: app_get_pwa_notification({ inbox_notification_id }), as Bob
         II-->>SW: Ok({ notification: [{ canister_id, id }] })
@@ -312,15 +327,6 @@ sequenceDiagram
         SW->>App: _internet_identity_notification_content(id), as Bob
         App->>App: the caller is the recipient
         App-->>SW: { title, body, url,<br/>metadata: [("sender", Text(alice))], dismissed }
-    end
-    loop each other notification of this app still on screen
-        rect rgba(34,197,94,0.16)
-            SW->>App: _internet_identity_notification_content(its id), as Bob
-            App-->>SW: { ..., dismissed } or null
-        end
-        opt dismissed or expired
-            SW->>User: close it
-        end
     end
 
     alt dismissed
