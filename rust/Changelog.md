@@ -25,6 +25,8 @@
   answer.
 * `misconfigured` is cleared once Internet Identity accepts a batch, so
   `metrics()` stops reporting a misconfiguration the operator has fixed.
+* A pull's origin is compared in Internet Identity's spelling of the configured
+  origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
 * A receipt or an open a channel reports while its notification is in a batch
   being sent is counted, and kept by the batch's outcome. It was lost, so the
   notification counted as dropped when it expired, as if no channel had shown

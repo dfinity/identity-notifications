@@ -25,6 +25,8 @@
   answer.
 * `misconfigured` is cleared once Internet Identity accepts a batch, so
   `metrics()` stops reporting a misconfiguration the operator has fixed.
+* A pull's origin is compared in Internet Identity's spelling of the configured
+  origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
 
 ## 0.3.2
 

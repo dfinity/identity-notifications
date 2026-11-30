@@ -61,16 +61,14 @@ module {
     }
   };
 
-  /// The application whose users receive the notifications, and the origin
-  /// Internet Identity signs into the caller info of a pull for them.
-  public func applicationOrigin(config : Config) : Text = switch (config.derivationOrigin) {
-    case (?derivationOrigin) derivationOrigin;
-    case null config.origin
-  };
-
-  /// Whether an origin Internet Identity signed into a pull's caller info is
-  /// this application's, on whichever gateway domain it was spelled.
-  public func isApplication(config : Config, origin : Text) : Bool = Origin.fold(origin) == Origin.fold(applicationOrigin(config));
+  /// The application whose users receive the notifications, as Internet
+  /// Identity spells it in the caller info of a pull for them.
+  public func applicationOrigin(config : Config) : Text = Origin.canonicalizeOrigin(
+    switch (config.derivationOrigin) {
+      case (?derivationOrigin) derivationOrigin;
+      case null config.origin
+    }
+  );
 
   func nonEmpty(value : ?Text) : ?Text = switch value {
     case (?text) if (Text.size(text) == 0) null else ?text;

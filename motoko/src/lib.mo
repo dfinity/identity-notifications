@@ -201,7 +201,7 @@ mixin<system>() {
     let #ok(config) = configured else return null;
     let ?signer = sender(config) else return null;
     let ?info = CallerInfo.read(signer) else return null;
-    if (not Config.isApplication(config, info.origin)) return null;
+    if (info.origin != Config.applicationOrigin(config)) return null;
     ?info
   };
 

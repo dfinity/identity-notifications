@@ -1,6 +1,7 @@
 //! Four environment variables, two of them optional. Read on use: a
 //! canister's environment does not change under it.
 
+use super::origin::canonicalize_origin;
 use crate::types::Misconfigured;
 use candid::Principal;
 
@@ -21,16 +22,10 @@ pub struct Config {
 }
 
 impl Config {
-    /// The application whose users receive the notifications, and the origin
-    /// Internet Identity signs into the caller info of a pull for them.
-    pub fn application_origin(&self) -> &str {
-        self.derivation_origin.as_deref().unwrap_or(&self.origin)
-    }
-
-    /// Whether an origin Internet Identity signed into a pull's caller info is
-    /// this application's, on whichever gateway domain it was spelled.
-    pub fn is_application(&self, origin: &str) -> bool {
-        super::origin::fold(origin) == super::origin::fold(self.application_origin())
+    /// The application whose users receive the notifications, as Internet
+    /// Identity spells it in the caller info of a pull for them.
+    pub fn application_origin(&self) -> String {
+        canonicalize_origin(self.derivation_origin.as_deref().unwrap_or(&self.origin))
     }
 }
 
@@ -139,21 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_minted_for_the_derivation_origin_is_answered_and_one_for_the_frontend_is_not() {
-        let config = configured(&[
-            ("notification_sender", II),
-            ("notification_origin", "https://mail.suite.example"),
-            ("notification_derivation_origin", "https://suite.example"),
-        ])
-        .expect("configured");
-
-        assert!(config.is_application("https://suite.example"));
-        assert!(!config.is_application("https://mail.suite.example"));
-        assert!(!config.is_application("https://other.example"));
-    }
-
-    #[test]
-    fn a_derivation_origin_is_the_application_on_every_gateway_domain() {
+    fn a_gateway_derivation_origin_is_spelled_as_internet_identity_signs_it() {
         let config = configured(&[
             ("notification_sender", II),
             ("notification_origin", "https://mail.suite.example"),
@@ -164,21 +145,27 @@ mod tests {
         ])
         .expect("configured");
 
-        assert!(config.is_application("https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app"));
-        assert!(config.is_application("https://vt36r-2qaaa-aaaad-aad5a-cai.icp.net"));
-        assert!(!config.is_application("https://mail.suite.example"));
+        assert_eq!(
+            config.application_origin(),
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app"
+        );
     }
 
     #[test]
-    fn without_a_derivation_origin_a_pull_is_answered_for_the_frontend_alone() {
+    fn a_gateway_frontend_is_spelled_as_internet_identity_signs_it() {
         let config = configured(&[
             ("notification_sender", II),
-            ("notification_origin", "https://app.example.com"),
+            (
+                "notification_origin",
+                "https://vt36r-2qaaa-aaaad-aad5a-cai.icp.net",
+            ),
         ])
         .expect("configured");
 
-        assert!(config.is_application("https://app.example.com"));
-        assert!(!config.is_application("https://suite.example"));
+        assert_eq!(
+            config.application_origin(),
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app"
+        );
     }
 
     #[test]
