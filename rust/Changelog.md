@@ -2,6 +2,11 @@
 
 ## Next
 
+* Breaking change: `Memories` has a new field, `state`, a fourth memory the
+  library keeps its storage format and counters in. A canister upgrading from
+  0.1.x starts with an empty outbox and empty metrics: notifications still
+  queued are dropped, nothing is migrated, and nothing traps. `misconfigured`
+  and the learned batch limit start over on every upgrade.
 * A notification can carry `metadata` for the app's own service worker, such as
   the id of the user who sent a message so it can draw their avatar: an ICRC-3
   map of names to `Value`s, so typed values and binary data need no encoding of

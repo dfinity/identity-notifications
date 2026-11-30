@@ -1,4 +1,5 @@
 pub mod caller_info;
+pub(crate) mod codec;
 pub mod config;
 pub mod flush;
 pub mod ids;

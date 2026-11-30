@@ -58,10 +58,6 @@ pub use types::{
 /// lane order, not call timing, so everything waits for it.
 const COALESCE: Duration = Duration::from_secs(2);
 
-/// What Internet Identity accepts in one call, until `TooManyNotifications`
-/// says otherwise.
-const BATCH_GUESS: usize = 1_000;
-
 /// Internet Identity's own default, mirrored so the outbox orders and expires
 /// notifications by the window they actually have.
 const II_DEFAULT_RETENTION_NS: u64 = 60 * 60 * 1_000_000_000;
@@ -80,7 +76,9 @@ thread_local! {
 /// Hands the library the stable memories it keeps everything in.
 ///
 /// Call it from `#[init]` **and** `#[post_upgrade]`. Nothing is serialised or
-/// restored on upgrade: the maps are already where they were.
+/// restored on upgrade: the maps are already where they were. Where `state`
+/// holds no storage format, as on a fresh install or the first upgrade from
+/// 0.1.x, the other three memories are started empty without being read.
 ///
 /// ```ignore
 /// use ic_cdk::{init, post_upgrade};
@@ -101,18 +99,14 @@ thread_local! {
 ///                 entries: MemoryId::new(10),
 ///                 content: MemoryId::new(11),
 ///                 metrics: MemoryId::new(12),
+///                 state: MemoryId::new(13),
 ///             },
 ///         )
 ///     });
 /// }
 /// ```
 pub fn init(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories) {
-    let mut store = Store::new(manager, memories);
-    if store.batch_limit() <= 1 {
-        store.set_batch_limit(BATCH_GUESS);
-    }
-
-    STORE.set(Some(store));
+    STORE.set(Some(Store::new(manager, memories)));
 
     // A timer does not survive an upgrade, so an outbox that did needs one.
     // A fresh install has nothing queued, which arming answers with no timer.
@@ -431,7 +425,7 @@ async fn send_batch(sender: Principal, config: &Config, batch: &[Entry]) -> Outc
     }
 }
 
-/// A random offset for counter ids, taken once.
+/// A random starting point for unkeyed ids, drawn once per install or upgrade.
 async fn seed_ids() {
     let reply = Call::unbounded_wait(Principal::management_canister(), "raw_rand").await;
 

@@ -1,6 +1,7 @@
 //! What an app passes in and reads back. Everything else is internal.
 
 use candid::{CandidType, Principal};
+use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 /// How Internet Identity should schedule a notification against the origin's
@@ -61,14 +62,20 @@ pub struct Notification {
 }
 
 /// A metadata value, as ICRC-3 defines one.
-#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(CandidType, Serialize, Deserialize, Encode, Decode, Clone, Debug, PartialEq, Eq)]
 pub enum Value {
-    Blob(Vec<u8>),
-    Text(String),
-    Nat(candid::Nat),
-    Int(candid::Int),
-    Array(Vec<Value>),
-    Map(Vec<(String, Value)>),
+    #[n(0)]
+    Blob(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(1)]
+    Text(#[n(0)] String),
+    #[n(2)]
+    Nat(#[cbor(n(0), with = "crate::internal::codec::nat")] candid::Nat),
+    #[n(3)]
+    Int(#[cbor(n(0), with = "crate::internal::codec::int")] candid::Int),
+    #[n(4)]
+    Array(#[n(0)] Vec<Value>),
+    #[n(5)]
+    Map(#[n(0)] Vec<(String, Value)>),
 }
 
 /// How deep [`Notification::metadata`] may nest: a value in the map is one
@@ -81,18 +88,23 @@ pub const METADATA_DEPTH_LIMIT: usize = 8;
 
 /// What a channel pulls back. The rest of a [`Notification`] never leaves this
 /// canister.
-#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(CandidType, Serialize, Deserialize, Encode, Decode, Clone, Debug, PartialEq, Eq)]
 pub struct Content {
+    #[n(0)]
     pub title: String,
+    #[n(1)]
     pub body: String,
+    #[n(2)]
     pub url: Option<String>,
     /// The [`Notification::metadata`] the app sent, for its own service
     /// worker. Readable only by the recipient, and never shown by Internet
     /// Identity.
+    #[n(3)]
     pub metadata: Option<Vec<(String, Value)>>,
     /// The app dismissed it, so a device woken for it leaves it alone rather
     /// than showing it. Only the recipient reads a dismissed notification;
     /// Internet Identity finds none.
+    #[n(4)]
     pub dismissed: bool,
 }
 
@@ -105,36 +117,52 @@ pub struct Content {
 /// delays a notification rather than losing it — and a notification still on
 /// its way is in none of the later counts yet, so gaps in a window that has not
 /// settled are not yet losses.
-#[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    CandidType, Serialize, Deserialize, Encode, Decode, Clone, Debug, Default, PartialEq, Eq,
+)]
 pub struct Counts {
     /// Every call to [`crate::send`], including one the capacity ceiling
     /// refused.
+    #[n(0)]
     pub queued: u64,
+    #[n(1)]
     pub accepted: u64,
+    #[n(2)]
     pub received: u64,
     /// Somebody acted on it: the last stage, and the only one that says the
     /// notification did its job. Counted while the notification's own window is
     /// open, which is the period the app declared it relevant for.
+    #[n(3)]
     pub opened: u64,
     /// Given up on: never accepted before its window closed, or accepted and
     /// expired without any channel showing it.
+    #[n(4)]
     pub dropped: u64,
     /// How often Internet Identity asked for one to come back later.
+    #[n(5)]
     pub deferred: u64,
 }
 
 /// One hour of the delivery pipeline.
-#[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    CandidType, Serialize, Deserialize, Encode, Decode, Clone, Debug, Default, PartialEq, Eq,
+)]
 pub struct Bucket {
     /// The instant the hour begins, nanoseconds since the epoch.
+    #[n(0)]
     pub start: u64,
+    #[n(1)]
     pub counts: Counts,
 }
 
 /// What became of the notifications an app labelled with one funnel name.
-#[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    CandidType, Serialize, Deserialize, Encode, Decode, Clone, Debug, Default, PartialEq, Eq,
+)]
 pub struct Funnel {
+    #[n(0)]
     pub name: String,
+    #[n(1)]
     pub counts: Counts,
 }
 

@@ -217,6 +217,7 @@ fn open_notifications() {
                 entries: MemoryId::new(1),
                 content: MemoryId::new(2),
                 metrics: MemoryId::new(3),
+                state: MemoryId::new(5),
             },
         )
     });

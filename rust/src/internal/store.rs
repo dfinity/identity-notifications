@@ -1,31 +1,51 @@
 //! Everything the library holds, in stable memory.
+//!
+//! Every stored value is CBOR, through minicbor, with each field under a fixed
+//! index. The state cell says which storage format the maps were written in:
+//! one that holds no format belongs to a fresh install, or to a canister that
+//! kept the maps in a format before this one, and the maps are started empty
+//! rather than read.
 
+use super::codec;
 use super::ids;
 use super::keys::{self, EntryKey};
 use crate::types::{
-    Bucket, Content, Counts, Funnel, Misconfigured, MisconfiguredSince, Notification,
-    NotificationId, Value, METADATA_DEPTH_LIMIT,
+    Bucket, Content, Funnel, Misconfigured, MisconfiguredSince, Notification, NotificationId,
+    Value, METADATA_DEPTH_LIMIT,
 };
-use candid::{Decode, Encode, Principal};
+use candid::Principal;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::storable::{Bound, Storable};
-use ic_stable_structures::{BTreeMap, DefaultMemoryImpl};
+use ic_stable_structures::{BTreeMap, DefaultMemoryImpl, StableCell};
+use minicbor::{Decode, Encode};
 use std::borrow::Cow;
 
 pub type Memory = VirtualMemory<DefaultMemoryImpl>;
 
 /// The stable memories the library keeps its state in. Content has its own
 /// because a `StableBTreeMap` pages from its value bound, and content is
-/// unbounded where a row is 66 bytes.
+/// unbounded where a row is small and bounded.
 #[derive(Clone, Copy, Debug)]
 pub struct Memories {
     /// Notifications waiting to be sent, and where each one stands.
     pub entries: MemoryId,
     /// What a channel may still pull.
     pub content: MemoryId,
-    /// An hour of the delivery pipeline per row, thirty days deep.
+    /// An hour of the delivery pipeline per row, thirty days deep, and a row
+    /// per funnel.
     pub metrics: MemoryId,
+    /// The storage format the other three are in, and the counters the
+    /// library keeps across upgrades.
+    pub state: MemoryId,
 }
+
+/// The format the maps are written in. A state cell holding no format, `0`,
+/// belongs to maps this version does not read.
+pub const STORAGE_FORMAT_VERSION: u32 = 1;
+
+/// What Internet Identity accepts in one call, until `TooManyNotifications`
+/// says otherwise.
+pub const BATCH_GUESS: usize = 1_000;
 
 pub const WEIGHTS: [usize; 4] = [8, 4, 2, 1];
 const LANES: u8 = 4;
@@ -33,26 +53,80 @@ const LANES: u8 = 4;
 const HOUR: u64 = 3_600_000_000_000;
 const KEEP_HOURS: usize = 720;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The counters the library keeps across upgrades, in the state cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct OutboxState {
+    /// [`STORAGE_FORMAT_VERSION`] once the maps are in it, `0` before.
+    #[n(0)]
+    pub storage_format_version: u32,
+    /// The id the next notification without a key gets, inside the keyless id
+    /// space.
+    #[n(1)]
+    pub next_unkeyed_notification_id: u64,
+    /// What the content map holds, as the capacity ceiling counts it.
+    #[n(2)]
+    pub stored_content_bytes: u64,
+    /// Notifications Internet Identity has not accepted yet: waiting, parked
+    /// or out with a batch.
+    #[n(3)]
+    pub num_notifications_awaiting_acceptance: u64,
+}
+
+/// Unbounded, since the cell is one value and pages nothing.
+impl Storable for OutboxState {
+    const BOUND: Bound = Bound::Unbounded;
+
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode(self))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode(&self)
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode(&bytes)
+    }
+}
+
+fn encode<T: Encode<()>>(value: &T) -> Vec<u8> {
+    minicbor::to_vec(value).expect("encoding into a vector does not fail")
+}
+
+fn decode<'bytes, T: Decode<'bytes, ()>>(bytes: &'bytes [u8]) -> T {
+    minicbor::decode(bytes).expect("a value this storage format wrote decodes")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Entry {
+    #[n(0)]
     pub id: NotificationId,
+    #[cbor(n(1), with = "codec::principal")]
     pub recipient: Principal,
+    #[n(2)]
     pub lane: u8,
+    #[n(3)]
     pub expires_at: u64,
+    #[n(4)]
     pub due_at: u64,
     /// Its one second attempt has been spent.
+    #[n(5)]
     pub retried: bool,
     /// A channel has told the app it showed this one, so a second channel
     /// showing it too is not a second delivery to count.
+    #[n(6)]
     pub received: bool,
     /// The hour this notification was queued in, which is the hour every step
     /// it takes afterwards is counted in: a bucket is one cohort, not one
     /// hour's worth of unrelated events.
+    #[n(7)]
     pub queued_hour: u32,
     /// The funnel its app named, or none.
+    #[n(8)]
     pub funnel: u16,
     /// Somebody acted on the notification a channel showed, which is the last
     /// thing that happens to one and the only stage the app can be sure of.
+    #[n(9)]
     pub opened: bool,
 }
 
@@ -65,15 +139,19 @@ fn retry_at(now: u64, expires_at: u64) -> u64 {
 
 /// Where a notification stands, as one small row per notification, so a repeat
 /// of a key finds it without walking the map.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 struct Slot {
+    #[n(0)]
     kind: u8,
+    #[n(1)]
     lane: u8,
+    #[n(2)]
     expires_at: u64,
+    #[n(3)]
     due_at: u64,
-    /// Who the notification is for. Absent only in a row written before the
-    /// library kept it here, where the entry answers instead.
-    recipient: Option<Principal>,
+    /// Who the notification is for.
+    #[cbor(n(4), with = "codec::principal")]
+    recipient: Principal,
 }
 
 impl Slot {
@@ -92,353 +170,114 @@ impl Slot {
 }
 
 /// A row of the entry map: a notification, or where one stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 enum Row {
-    Entry(Entry),
-    Slot(Slot),
+    #[n(0)]
+    Entry(#[n(0)] Entry),
+    #[n(1)]
+    Slot(#[n(0)] Slot),
 }
+
+/// The most a row encodes to: an entry with every number at its widest and the
+/// longest principal, which `the_widest_row_fits_its_bound` measures.
+const ROW_MAX_BYTES: u32 = 75;
 
 impl Storable for Row {
     const BOUND: Bound = Bound::Bounded {
-        max_size: 66,
+        max_size: ROW_MAX_BYTES,
         is_fixed_size: false,
     };
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        let mut bytes = Vec::with_capacity(66);
-        match self {
-            Row::Entry(entry) => {
-                let who = entry.recipient.as_slice();
-                bytes.push(0);
-                bytes.extend_from_slice(&entry.id.to_be_bytes());
-                bytes.extend_from_slice(&entry.expires_at.to_be_bytes());
-                bytes.extend_from_slice(&entry.due_at.to_be_bytes());
-                bytes.push(entry.lane);
-                bytes.push(u8::from(entry.retried));
-                bytes.push(who.len() as u8);
-                bytes.extend_from_slice(who);
-                // Last, so a row written before they existed still reads: what
-                // is not there was not received, in no hour and no funnel.
-                bytes.push(u8::from(entry.received));
-                bytes.extend_from_slice(&entry.queued_hour.to_be_bytes());
-                bytes.extend_from_slice(&entry.funnel.to_be_bytes());
-                bytes.push(u8::from(entry.opened));
-            }
-            Row::Slot(slot) => {
-                bytes.push(1);
-                bytes.push(slot.kind);
-                bytes.push(slot.lane);
-                bytes.extend_from_slice(&slot.expires_at.to_be_bytes());
-                bytes.extend_from_slice(&slot.due_at.to_be_bytes());
-                // Last, so a row written before it existed still reads.
-                if let Some(recipient) = slot.recipient {
-                    let who = recipient.as_slice();
-                    bytes.push(who.len() as u8);
-                    bytes.extend_from_slice(who);
-                }
-            }
-        }
-        Cow::Owned(bytes)
+        Cow::Owned(encode(self))
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        self.to_bytes().into_owned()
+        encode(&self)
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        let word =
-            |from: usize| u64::from_be_bytes(bytes[from..from + 8].try_into().expect("bounded"));
-        let four = |from: usize| match bytes.get(from..from + 4) {
-            Some(slice) => u32::from_be_bytes(slice.try_into().expect("four bytes")),
-            None => 0,
-        };
-        let two = |from: usize| match bytes.get(from..from + 2) {
-            Some(slice) => u16::from_be_bytes(slice.try_into().expect("two bytes")),
-            None => 0,
-        };
-        match bytes[0] {
-            0 => {
-                let length = usize::from(bytes[27]);
-                Row::Entry(Entry {
-                    id: word(1),
-                    expires_at: word(9),
-                    due_at: word(17),
-                    lane: bytes[25],
-                    retried: bytes[26] == 1,
-                    recipient: Principal::from_slice(&bytes[28..28 + length]),
-                    received: bytes.get(28 + length).copied().unwrap_or(0) == 1,
-                    queued_hour: four(29 + length),
-                    funnel: two(33 + length),
-                    opened: bytes.get(35 + length).copied().unwrap_or(0) == 1,
-                })
-            }
-            _ => Row::Slot(Slot {
-                kind: bytes[1],
-                lane: bytes[2],
-                expires_at: word(3),
-                due_at: word(11),
-                recipient: bytes
-                    .get(19)
-                    .map(|length| usize::from(*length))
-                    .and_then(|length| bytes.get(20..20 + length))
-                    .map(Principal::from_slice),
-            }),
-        }
+        decode(&bytes)
     }
 }
 
 /// The app's own text, held until a channel pulls it or it expires.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredContent(pub Content);
-
-/// Stands in for a url the app did not give. No length can: an empty one is a
-/// url an app may send, and reads back as the empty string it wrote.
-const NO_URL: u32 = u32::MAX;
-
-/// A length and then that many bytes.
-fn push_field(bytes: &mut Vec<u8>, field: &[u8]) {
-    bytes.extend_from_slice(&(field.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(field);
-}
-
-/// Reads a length, moving `rest` past it.
-fn take_len(rest: &mut &[u8]) -> u32 {
-    let (head, tail) = rest.split_at(4);
-    *rest = tail;
-    u32::from_be_bytes(head.try_into().expect("four bytes"))
-}
-
-/// Reads `len` bytes as text, moving `rest` past them.
-fn take_text(rest: &mut &[u8], len: u32) -> String {
-    let (head, tail) = rest.split_at(len as usize);
-    *rest = tail;
-    String::from_utf8(head.to_vec()).expect("stored text is utf-8")
-}
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(transparent)]
+pub struct StoredContent(#[n(0)] pub Content);
 
 /// Unbounded, so the map pages at a kilobyte instead of sizing every node for
 /// the longest text an app might ever send, and text past a page spills into
-/// pages of its own rather than being refused. Encoded by hand, field by field,
-/// so what a notification costs to store is its own length and nothing more.
+/// pages of its own rather than being refused.
 impl Storable for StoredContent {
     const BOUND: Bound = Bound::Unbounded;
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        let Content {
-            title,
-            body,
-            url,
-            metadata,
-            dismissed,
-        } = &self.0;
-        let mut bytes =
-            Vec::with_capacity(13 + title.len() + body.len() + url.as_ref().map_or(0, String::len));
-        push_field(&mut bytes, title.as_bytes());
-        push_field(&mut bytes, body.as_bytes());
-        match url {
-            Some(url) => push_field(&mut bytes, url.as_bytes()),
-            None => bytes.extend_from_slice(&NO_URL.to_be_bytes()),
-        }
-        // After the url, candid-encoded, and only when there is some or a
-        // dismissal follows: a row written before content carried metadata
-        // ends at the url, and reads back without any.
-        if metadata.is_some() || *dismissed {
-            let encoded = Encode!(metadata).expect("metadata encodes");
-            push_field(&mut bytes, &encoded);
-        }
-        // Last, and only when set: a row written before a dismissal kept its
-        // content reads back as not dismissed.
-        if *dismissed {
-            bytes.push(1);
-        }
-        Cow::Owned(bytes)
+        Cow::Owned(encode(self))
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        self.to_bytes().into_owned()
+        encode(&self)
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        let mut rest = bytes.as_ref();
-        let title_len = take_len(&mut rest);
-        let title = take_text(&mut rest, title_len);
-        let body_len = take_len(&mut rest);
-        let body = take_text(&mut rest, body_len);
-        let url_len = take_len(&mut rest);
-        let url = (url_len != NO_URL).then(|| take_text(&mut rest, url_len));
-        let metadata = if rest.is_empty() {
-            None
-        } else {
-            let metadata_len = take_len(&mut rest) as usize;
-            let (encoded, after) = rest.split_at(metadata_len);
-            rest = after;
-            Decode!(encoded, Option<Vec<(String, Value)>>)
-                .expect("metadata this library encoded decodes")
-        };
-        let dismissed = rest.first() == Some(&1);
-        StoredContent(Content {
-            title,
-            body,
-            url,
-            metadata,
-            dismissed,
-        })
+        decode(&bytes)
     }
 }
 
-/// A row of the metrics map: an hour of the pipeline, or the library's
-/// counters under `COUNTERS_ROW`. Hour zero is the epoch, so never a bucket.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A row of the metrics map: an hour of the pipeline, keyed by its start, or a
+/// funnel, keyed from `FUNNEL_BASE`. Hour zero is the epoch, so never a bucket.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum MetricsRow {
-    Hour(Bucket),
-    Counters(Meta),
+    #[n(0)]
+    Hour(#[n(0)] Bucket),
     /// A funnel an app named, and what became of what it labelled.
-    Funnel(Funnel),
-}
-
-const HOUR_ROW: u8 = 0;
-const COUNTER_ROW: u8 = 1;
-const FUNNEL_ROW: u8 = 2;
-
-fn push_counts(bytes: &mut Vec<u8>, counts: &Counts) {
-    bytes.extend_from_slice(&counts.queued.to_be_bytes());
-    bytes.extend_from_slice(&counts.accepted.to_be_bytes());
-    bytes.extend_from_slice(&counts.received.to_be_bytes());
-    bytes.extend_from_slice(&counts.opened.to_be_bytes());
-    bytes.extend_from_slice(&counts.dropped.to_be_bytes());
-    bytes.extend_from_slice(&counts.deferred.to_be_bytes());
-}
-
-fn take_counts(rest: &mut &[u8]) -> Counts {
-    Counts {
-        queued: take_u64(rest),
-        accepted: take_u64(rest),
-        received: take_u64(rest),
-        opened: take_u64(rest),
-        dropped: take_u64(rest),
-        deferred: take_u64(rest),
-    }
-}
-
-fn take_u8(rest: &mut &[u8]) -> u8 {
-    let (head, tail) = rest.split_at(1);
-    *rest = tail;
-    head[0]
-}
-
-fn take_u64(rest: &mut &[u8]) -> u64 {
-    let (head, tail) = rest.split_at(8);
-    *rest = tail;
-    u64::from_be_bytes(head.try_into().expect("eight bytes"))
+    #[n(1)]
+    Funnel(#[n(0)] Funnel),
 }
 
 /// Unbounded, because a bound would size every page for the longest funnel name
 /// an app might name a campaign, where all but a handful of rows are an hour of
-/// counters. Encoded field by field, a kind byte first, the way an entry row is.
+/// counters.
 impl Storable for MetricsRow {
     const BOUND: Bound = Bound::Unbounded;
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        use Misconfigured::*;
-
-        let mut bytes = Vec::new();
-        match self {
-            MetricsRow::Hour(bucket) => {
-                bytes.push(HOUR_ROW);
-                bytes.extend_from_slice(&bucket.start.to_be_bytes());
-                push_counts(&mut bytes, &bucket.counts);
-            }
-            MetricsRow::Counters(meta) => {
-                bytes.push(COUNTER_ROW);
-                bytes.extend_from_slice(&meta.counter.to_be_bytes());
-                bytes.extend_from_slice(&meta.id_seed.to_be_bytes());
-                bytes.extend_from_slice(&meta.bytes.to_be_bytes());
-                bytes.extend_from_slice(&meta.batch_limit.to_be_bytes());
-                bytes.extend_from_slice(&meta.queued.to_be_bytes());
-                match &meta.misconfigured {
-                    Some(since) => {
-                        bytes.push(1);
-                        bytes.push(match since.why {
-                            Origin => 0,
-                            Sender => 1,
-                            NotAuthorizedSender => 2,
-                            NotListedFrontend => 3,
-                        });
-                        bytes.extend_from_slice(&since.since.to_be_bytes());
-                    }
-                    None => bytes.push(0),
-                }
-            }
-            MetricsRow::Funnel(funnel) => {
-                bytes.push(FUNNEL_ROW);
-                push_field(&mut bytes, funnel.name.as_bytes());
-                push_counts(&mut bytes, &funnel.counts);
-            }
-        }
-        Cow::Owned(bytes)
+        Cow::Owned(encode(self))
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        self.to_bytes().into_owned()
+        encode(&self)
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        let mut rest = bytes.as_ref();
-        match take_u8(&mut rest) {
-            HOUR_ROW => MetricsRow::Hour(Bucket {
-                start: take_u64(&mut rest),
-                counts: take_counts(&mut rest),
-            }),
-            COUNTER_ROW => MetricsRow::Counters(Meta {
-                counter: take_u64(&mut rest),
-                id_seed: take_u64(&mut rest),
-                bytes: take_u64(&mut rest),
-                batch_limit: take_u64(&mut rest),
-                queued: take_u64(&mut rest),
-                misconfigured: (take_u8(&mut rest) == 1).then(|| MisconfiguredSince {
-                    why: match take_u8(&mut rest) {
-                        0 => Misconfigured::Origin,
-                        1 => Misconfigured::Sender,
-                        3 => Misconfigured::NotListedFrontend,
-                        _ => Misconfigured::NotAuthorizedSender,
-                    },
-                    since: take_u64(&mut rest),
-                }),
-            }),
-            _ => MetricsRow::Funnel(Funnel {
-                name: {
-                    let len = take_len(&mut rest);
-                    take_text(&mut rest, len)
-                },
-                counts: take_counts(&mut rest),
-            }),
-        }
+        decode(&bytes)
     }
 }
 
-/// An hour's row is keyed by its start in nanoseconds, so the counters and the
-/// funnels take the top of the key space, which no hour reaches for another
-/// half a trillion years.
-const COUNTERS_ROW: u64 = u64::MAX;
+/// An hour's row is keyed by its start in nanoseconds, so the funnels take the
+/// top of the key space, which no hour reaches for another half a trillion
+/// years.
 const FUNNEL_BASE: u64 = u64::MAX - u16::MAX as u64 - 1;
 
 const fn funnel_row(funnel: u16) -> u64 {
     FUNNEL_BASE + funnel as u64
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Meta {
-    pub counter: u64,
-    pub id_seed: u64,
-    pub bytes: u64,
-    pub batch_limit: u64,
-    pub queued: u64,
-    pub misconfigured: Option<MisconfiguredSince>,
-}
-
 pub struct Store {
     entries: BTreeMap<EntryKey, Row, Memory>,
     content: BTreeMap<NotificationId, StoredContent, Memory>,
     rows: BTreeMap<u64, MetricsRow, Memory>,
+    state: StableCell<OutboxState, Memory>,
+    /// What Internet Identity accepts in one call, as it last said. Learned
+    /// again after an upgrade.
+    batch_limit: usize,
+    /// Why sending is stopped, and since when. Found again after an upgrade by
+    /// the first send.
+    misconfigured: Option<MisconfiguredSince>,
+    /// Whether `next_unkeyed_notification_id` has been drawn from randomness
+    /// since the canister was installed or upgraded.
+    is_seeded: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -452,23 +291,54 @@ pub enum Event {
 }
 
 impl Store {
+    /// Opens the store in its memories. The state cell is read first: where it
+    /// holds no format, the three maps are started empty without reading what
+    /// the memories held, and the cell takes [`STORAGE_FORMAT_VERSION`].
+    ///
+    /// # Panics
+    ///
+    /// Where the cell names a format this version does not know, which a
+    /// later version wrote: reading its maps could not succeed, and starting
+    /// them empty would discard them.
     pub fn new(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories) -> Self {
+        let mut state = StableCell::init(manager.get(memories.state), OutboxState::default());
+        let format = state.get().storage_format_version;
+
+        let (entries, content, rows) = match format {
+            0 => {
+                state.set(OutboxState {
+                    storage_format_version: STORAGE_FORMAT_VERSION,
+                    ..OutboxState::default()
+                });
+                (
+                    BTreeMap::new(manager.get(memories.entries)),
+                    BTreeMap::new(manager.get(memories.content)),
+                    BTreeMap::new(manager.get(memories.metrics)),
+                )
+            }
+            STORAGE_FORMAT_VERSION => (
+                BTreeMap::init(manager.get(memories.entries)),
+                BTreeMap::init(manager.get(memories.content)),
+                BTreeMap::init(manager.get(memories.metrics)),
+            ),
+            _ => panic!("storage format {format} is newer than this version reads"),
+        };
+
         Self {
-            entries: BTreeMap::init(manager.get(memories.entries)),
-            content: BTreeMap::init(manager.get(memories.content)),
-            rows: BTreeMap::init(manager.get(memories.metrics)),
+            entries,
+            content,
+            rows,
+            state,
+            batch_limit: BATCH_GUESS,
+            misconfigured: None,
+            is_seeded: false,
         }
     }
 
-    fn meta(&self) -> Meta {
-        match self.rows.get(&COUNTERS_ROW) {
-            Some(MetricsRow::Counters(meta)) => meta,
-            _ => Meta::default(),
-        }
-    }
-
-    fn set_meta(&mut self, meta: Meta) {
-        self.rows.insert(COUNTERS_ROW, MetricsRow::Counters(meta));
+    fn update_state(&mut self, change: impl FnOnce(&mut OutboxState)) {
+        let mut state = *self.state.get();
+        change(&mut state);
+        self.state.set(state);
     }
 
     /// The funnel a notification names, whether or not it is ever queued, so a
@@ -501,13 +371,14 @@ impl Store {
 
         let funnel = self.funnel_of(&notification);
 
-        let mut meta = self.meta();
-
         let id = match notification.key.as_deref() {
             Some(key) => ids::keyed(recipient, key),
             None => {
-                meta.counter += 1;
-                ids::keyless(meta.id_seed, meta.counter)
+                let id = ids::keyless(self.state.get().next_unkeyed_notification_id);
+                self.update_state(|state| {
+                    state.next_unkeyed_notification_id = ids::keyless(id.wrapping_add(1));
+                });
+                id
             }
         };
 
@@ -524,21 +395,22 @@ impl Store {
         // Replacing a notification frees what the old one held, so an app that
         // updates one key forever occupies one notification's worth of room.
         if let Some(StoredContent(old)) = self.content.get(&id) {
-            meta.bytes = meta.bytes.saturating_sub(size_of_content(&old));
+            self.update_state(|state| {
+                state.stored_content_bytes = state
+                    .stored_content_bytes
+                    .saturating_sub(size_of_content(&old));
+            });
         }
-        self.set_meta(meta);
 
-        if self.meta().bytes + size > capacity_bytes {
+        if self.stored_content_bytes() + size > capacity_bytes {
             self.shed(capacity_bytes, size);
-            if self.meta().bytes + size > capacity_bytes {
+            if self.stored_content_bytes() + size > capacity_bytes {
                 return None;
             }
         }
 
         self.content.insert(id, StoredContent(content));
-        let mut meta = self.meta();
-        meta.bytes += size;
-        self.set_meta(meta);
+        self.update_state(|state| state.stored_content_bytes += size);
 
         match self.slot_of(id).map(|slot| slot.kind) {
             // Not yet with Internet Identity, so the entry stands, parked with
@@ -841,19 +713,11 @@ impl Store {
         self.content.get(&id).map(|StoredContent(content)| content)
     }
 
-    /// Who this notification is for, for as long as there is one.
-    ///
-    /// The slot answers, and the entry answers for a slot written before slots
-    /// carried a recipient. Both
-    /// go when the content does, so content an app still holds always has a
+    /// Who this notification is for, for as long as there is one. Its slot
+    /// goes when its content does, so content an app still holds always has a
     /// recipient to answer for it.
     pub fn recipient_of(&self, id: NotificationId) -> Option<Principal> {
-        let slot = self.slot_of(id)?;
-        slot.recipient
-            .or_else(|| match self.entries.get(&slot.key(id)) {
-                Some(Row::Entry(entry)) => Some(entry.recipient),
-                _ => None,
-            })
+        self.slot_of(id).map(|slot| slot.recipient)
     }
 
     /// `false` when there is no such notification to have received.
@@ -863,52 +727,49 @@ impl Store {
 
     /// Notifications waiting for Internet Identity to accept them.
     pub fn backlog(&self) -> u64 {
-        self.meta().queued
+        self.state.get().num_notifications_awaiting_acceptance
+    }
+
+    /// What the content map holds, as the capacity ceiling counts it.
+    pub fn stored_content_bytes(&self) -> u64 {
+        self.state.get().stored_content_bytes
     }
 
     pub fn batch_limit(&self) -> usize {
-        self.meta().batch_limit.max(1) as usize
+        self.batch_limit
     }
 
     pub fn set_batch_limit(&mut self, limit: usize) {
-        let mut meta = self.meta();
-        meta.batch_limit = limit as u64;
-        self.set_meta(meta);
+        self.batch_limit = limit.max(1);
     }
 
     pub fn misconfigured(&self) -> Option<MisconfiguredSince> {
-        self.meta().misconfigured
+        self.misconfigured
     }
 
     pub fn note(&mut self, why: Misconfigured, now: u64) {
-        let mut meta = self.meta();
-        if meta.misconfigured.map(|since| since.why) == Some(why) {
+        if self.misconfigured.map(|since| since.why) == Some(why) {
             return;
         }
-        meta.misconfigured = Some(MisconfiguredSince { why, since: now });
-        self.set_meta(meta);
+        self.misconfigured = Some(MisconfiguredSince { why, since: now });
     }
 
     /// Internet Identity took a batch, so nothing is misconfigured any more.
     pub fn clear_misconfigured(&mut self) {
-        let mut meta = self.meta();
-        if meta.misconfigured.is_none() {
-            return;
-        }
-        meta.misconfigured = None;
-        self.set_meta(meta);
+        self.misconfigured = None;
     }
 
     pub fn is_seeded(&self) -> bool {
-        self.meta().id_seed != 0
+        self.is_seeded
     }
 
+    /// Moves the next unkeyed id to a random point of the keyless id space, so
+    /// two canisters sending for one origin do not hand out the same ids.
     pub fn seed(&mut self, randomness: &[u8]) {
-        let mut meta = self.meta();
-        if meta.id_seed == 0 {
-            meta.id_seed = ids::seed_from(randomness);
-            self.set_meta(meta);
-        }
+        self.update_state(|state| {
+            state.next_unkeyed_notification_id = ids::seed_from(randomness);
+        });
+        self.is_seeded = true;
     }
 
     /// Counts an event in the hour a notification came in, which is the hour it
@@ -951,7 +812,6 @@ impl Store {
         let counts = match &mut row {
             MetricsRow::Hour(bucket) => &mut bucket.counts,
             MetricsRow::Funnel(funnel) => &mut funnel.counts,
-            MetricsRow::Counters(_) => return,
         };
         match event {
             Queued => counts.queued += count,
@@ -964,7 +824,6 @@ impl Store {
 
         self.rows.insert(key, row);
 
-        // One row is the counters rather than an hour.
         while self.hour_rows() > KEEP_HOURS {
             let oldest = self.rows.range(..FUNNEL_BASE).next().map(|row| *row.key());
             match oldest {
@@ -981,7 +840,7 @@ impl Store {
             .range(..FUNNEL_BASE)
             .filter_map(|row| match row.value() {
                 MetricsRow::Hour(bucket) => Some(bucket),
-                MetricsRow::Counters(_) | MetricsRow::Funnel(_) => None,
+                MetricsRow::Funnel(_) => None,
             })
             .collect()
     }
@@ -992,10 +851,10 @@ impl Store {
 
     pub fn funnels(&self) -> Vec<Funnel> {
         self.rows
-            .range(FUNNEL_BASE..COUNTERS_ROW)
+            .range(FUNNEL_BASE..)
             .filter_map(|row| match row.value() {
                 MetricsRow::Funnel(funnel) => Some(funnel),
-                MetricsRow::Counters(_) | MetricsRow::Hour(_) => None,
+                MetricsRow::Hour(_) => None,
             })
             .collect()
     }
@@ -1004,7 +863,7 @@ impl Store {
     /// before. `0` is no funnel at all.
     pub fn funnel_id(&mut self, name: &str) -> u16 {
         let mut next = funnel_row(1);
-        for row in self.rows.range(FUNNEL_BASE..COUNTERS_ROW) {
+        for row in self.rows.range(FUNNEL_BASE..) {
             if let MetricsRow::Funnel(funnel) = row.value() {
                 if funnel.name == name {
                     return (*row.key() - FUNNEL_BASE) as u16;
@@ -1012,7 +871,7 @@ impl Store {
             }
             next = *row.key() + 1;
         }
-        if next == COUNTERS_ROW {
+        if next > funnel_row(u16::MAX) {
             return 0;
         }
 
@@ -1031,7 +890,7 @@ impl Store {
     pub fn forget_funnel(&mut self, name: &str) {
         let row = self
             .rows
-            .range(FUNNEL_BASE..COUNTERS_ROW)
+            .range(FUNNEL_BASE..)
             .find_map(|row| match row.value() {
                 MetricsRow::Funnel(funnel) if funnel.name == name => Some(*row.key()),
                 _ => None,
@@ -1106,7 +965,7 @@ impl Store {
     fn place(&mut self, mut entry: Entry, kind: u8, at: u64) {
         let slot = Slot {
             kind,
-            recipient: Some(entry.recipient),
+            recipient: entry.recipient,
             lane: entry.lane,
             expires_at: entry.expires_at,
             due_at: at,
@@ -1140,20 +999,24 @@ impl Store {
         if was_queued == is_queued {
             return;
         }
-        let mut meta = self.meta();
-        meta.queued = if is_queued {
-            meta.queued + 1
-        } else {
-            meta.queued.saturating_sub(1)
-        };
-        self.set_meta(meta);
+        self.update_state(|state| {
+            state.num_notifications_awaiting_acceptance = if is_queued {
+                state.num_notifications_awaiting_acceptance + 1
+            } else {
+                state
+                    .num_notifications_awaiting_acceptance
+                    .saturating_sub(1)
+            };
+        });
     }
 
     fn release(&mut self, id: NotificationId) {
         if let Some(StoredContent(content)) = self.content.remove(&id) {
-            let mut meta = self.meta();
-            meta.bytes = meta.bytes.saturating_sub(size_of_content(&content));
-            self.set_meta(meta);
+            self.update_state(|state| {
+                state.stored_content_bytes = state
+                    .stored_content_bytes
+                    .saturating_sub(size_of_content(&content));
+            });
         }
     }
 
@@ -1172,7 +1035,7 @@ impl Store {
                 .collect();
             parked.sort_by_key(|entry| std::cmp::Reverse((entry.expires_at, entry.id)));
 
-            while self.meta().bytes + needed > capacity_bytes {
+            while self.stored_content_bytes() + needed > capacity_bytes {
                 let waiting = self
                     .entries
                     .range(EntryKey::lane_start(lane)..=EntryKey::lane_end(lane))
@@ -1268,7 +1131,7 @@ fn value_fits_depth(value: &Value, levels: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Urgency;
+    use crate::types::{Counts, Urgency};
 
     fn counts() -> Counts {
         // Distinct per field, so a transposed pair cannot round-trip.
@@ -1295,34 +1158,14 @@ mod tests {
     }
 
     #[test]
-    fn a_counters_row_round_trips() {
-        row_round_trip(MetricsRow::Counters(Meta {
-            counter: 1,
-            id_seed: 2,
-            bytes: 3,
-            batch_limit: 4,
-            queued: 5,
-            misconfigured: None,
-        }));
-    }
-
-    #[test]
-    fn a_counters_row_round_trips_every_reason_it_is_misconfigured() {
-        for why in [
-            Misconfigured::Origin,
-            Misconfigured::Sender,
-            Misconfigured::NotAuthorizedSender,
-            Misconfigured::NotListedFrontend,
-        ] {
-            row_round_trip(MetricsRow::Counters(Meta {
-                counter: 1,
-                id_seed: 2,
-                bytes: 3,
-                batch_limit: 4,
-                queued: 5,
-                misconfigured: Some(MisconfiguredSince { why, since: 9 }),
-            }));
-        }
+    fn the_outbox_state_round_trips() {
+        let state = OutboxState {
+            storage_format_version: STORAGE_FORMAT_VERSION,
+            next_unkeyed_notification_id: 2,
+            stored_content_bytes: 3,
+            num_notifications_awaiting_acceptance: 4,
+        };
+        assert_eq!(OutboxState::from_bytes(state.to_bytes()), state);
     }
 
     #[test]
@@ -1367,28 +1210,41 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_says_who_its_notification_is_for_and_an_older_row_still_reads() {
-        let slot = Slot {
+    fn a_slot_says_who_its_notification_is_for() {
+        let row = Row::Slot(Slot {
             kind: keys::ACCEPTED,
             lane: 1,
             expires_at: 7,
             due_at: 9,
-            recipient: Some(Principal::from_slice(&[1, 2, 3])),
-        };
-        let row = Row::Slot(slot);
-        let bytes = row.to_bytes().into_owned();
-        assert_eq!(Row::from_bytes(Cow::Owned(bytes.clone())), row);
+            recipient: Principal::from_slice(&[1, 2, 3]),
+        });
+        assert_eq!(Row::from_bytes(row.to_bytes()), row);
+    }
 
-        // A row written before slots carried a recipient is the same bytes
-        // without one, and the entry it stands for answers for it instead.
-        let Row::Slot(older) = Row::from_bytes(Cow::Owned(bytes[..19].to_vec())) else {
-            panic!("a slot row");
-        };
-        assert_eq!(older.recipient, None);
-        assert_eq!(
-            (older.kind, older.lane, older.expires_at, older.due_at),
-            (slot.kind, slot.lane, slot.expires_at, slot.due_at)
-        );
+    #[test]
+    fn the_widest_row_fits_its_bound() {
+        let widest = Row::Entry(Entry {
+            id: u64::MAX,
+            recipient: Principal::from_slice(&[u8::MAX; 29]),
+            lane: u8::MAX,
+            expires_at: u64::MAX,
+            due_at: u64::MAX,
+            retried: true,
+            received: true,
+            queued_hour: u32::MAX,
+            funnel: u16::MAX,
+            opened: true,
+        });
+        let widest_slot = Row::Slot(Slot {
+            kind: u8::MAX,
+            lane: u8::MAX,
+            expires_at: u64::MAX,
+            due_at: u64::MAX,
+            recipient: Principal::from_slice(&[u8::MAX; 29]),
+        });
+
+        assert_eq!(widest.to_bytes().len(), ROW_MAX_BYTES as usize);
+        assert!(widest_slot.to_bytes().len() <= ROW_MAX_BYTES as usize);
     }
 
     fn round_trip(content: Content) {
@@ -1510,27 +1366,6 @@ mod tests {
     }
 
     #[test]
-    fn content_written_before_it_carried_metadata_reads_back_without_any() {
-        // Three lengths and the bytes they count, as content was written
-        // before metadata: title "ab", body "cde", url "f".
-        let mut older = Vec::new();
-        push_field(&mut older, b"ab");
-        push_field(&mut older, b"cde");
-        push_field(&mut older, b"f");
-
-        assert_eq!(
-            StoredContent::from_bytes(Cow::Owned(older)),
-            StoredContent(Content {
-                title: "ab".into(),
-                body: "cde".into(),
-                url: Some("f".into()),
-                metadata: None,
-                dismissed: false,
-            })
-        );
-    }
-
-    #[test]
     fn content_round_trips_text_that_is_not_ascii() {
         round_trip(Content {
             title: "Diner om zes? 🍝".into(),
@@ -1562,8 +1397,12 @@ mod tests {
             dismissed: false,
         });
 
-        // Three lengths and the bytes they count, and nothing besides.
-        assert_eq!(stored.to_bytes().len(), 12 + 2 + 3 + 1);
+        // A byte for the array of five fields, a byte ahead of each text, the
+        // text itself, and a byte each for no metadata and not dismissed.
+        assert_eq!(
+            stored.to_bytes().len(),
+            1 + (1 + 2) + (1 + 3) + (1 + 1) + 1 + 1
+        );
     }
 
     const HOUR: u64 = 3_600_000_000_000;
@@ -1573,6 +1412,7 @@ mod tests {
         entries: MemoryId::new(0),
         content: MemoryId::new(1),
         metrics: MemoryId::new(2),
+        state: MemoryId::new(3),
     };
 
     /// Off-canister, `DefaultMemoryImpl` is a plain vector, so the whole store
@@ -1603,28 +1443,6 @@ mod tests {
             urgency,
             ..Default::default()
         }
-    }
-
-    /// A row an earlier version wrote carries no recipient, and a batch taking
-    /// its entry leaves it answerable.
-    #[test]
-    fn a_row_written_before_slots_carried_a_recipient_still_answers_mid_batch() {
-        let mut store = store();
-        let id = store
-            .add(alice(), note("one", Some("k"), None), HOUR, ROOMY, 0)
-            .expect("room for it");
-        let slot = store.slot_of(id).expect("a slot");
-        store.entries.insert(
-            EntryKey::slot(id),
-            Row::Slot(Slot {
-                recipient: None,
-                ..slot
-            }),
-        );
-
-        assert_eq!(store.take(10).len(), 1, "the entry leaves with the batch");
-
-        assert_eq!(store.recipient_of(id), Some(alice()));
     }
 
     #[test]
@@ -1753,7 +1571,7 @@ mod tests {
         let size = {
             let mut probe = store();
             probe.add(alice(), note("x", Some("probe"), None), HOUR, ROOMY, 0);
-            probe.meta().bytes
+            probe.stored_content_bytes()
         };
         let mut store = store();
         let capacity = 4 * size;
@@ -1870,7 +1688,7 @@ mod tests {
             .add(alice(), note("x", Some("x"), None), HOUR, tiny, 0)
             .is_some());
         assert_eq!(
-            store.meta().bytes,
+            store.stored_content_bytes(),
             1 + 4 + 64,
             "title, body and the fixed cost"
         );
@@ -2031,8 +1849,111 @@ mod tests {
         let reopened = Store::new(manager, MEMORY_IDS);
         assert!(reopened.content_of(id).is_some(), "content survives");
         assert_eq!(reopened.backlog(), 1, "the outbox survives");
+        assert_eq!(
+            reopened.stored_content_bytes(),
+            size_of_content(&reopened.content_of(id).unwrap()),
+            "and what it holds"
+        );
         assert_eq!(reopened.hours().len(), 1, "metrics survive");
-        assert_eq!(reopened.batch_limit(), 17, "the learned limit survives");
+        assert_eq!(
+            reopened.batch_limit(),
+            BATCH_GUESS,
+            "the limit is learned again"
+        );
+    }
+
+    /// A row as 0.1.x bounded the entry map, so a test can write that map.
+    struct EarlierRow(Vec<u8>);
+
+    impl Storable for EarlierRow {
+        const BOUND: Bound = Bound::Bounded {
+            max_size: 66,
+            is_fixed_size: false,
+        };
+
+        fn to_bytes(&self) -> Cow<'_, [u8]> {
+            Cow::Borrowed(&self.0)
+        }
+
+        fn into_bytes(self) -> Vec<u8> {
+            self.0
+        }
+
+        fn from_bytes(bytes: Cow<[u8]>) -> Self {
+            Self(bytes.into_owned())
+        }
+    }
+
+    /// A value as 0.1.x left content and metrics unbounded.
+    struct EarlierValue(Vec<u8>);
+
+    impl Storable for EarlierValue {
+        const BOUND: Bound = Bound::Unbounded;
+
+        fn to_bytes(&self) -> Cow<'_, [u8]> {
+            Cow::Borrowed(&self.0)
+        }
+
+        fn into_bytes(self) -> Vec<u8> {
+            self.0
+        }
+
+        fn from_bytes(bytes: Cow<[u8]>) -> Self {
+            Self(bytes.into_owned())
+        }
+    }
+
+    #[test]
+    fn maps_a_0_1_release_wrote_are_started_empty_without_being_read() {
+        let manager = Box::leak(Box::new(MemoryManager::init(DefaultMemoryImpl::default())));
+        let id = ids::keyed(alice(), "k");
+        let who = alice().as_slice().to_vec();
+
+        // An entry, its content and the counters, laid out as 0.1.x wrote them.
+        let mut entry = vec![0];
+        entry.extend_from_slice(&id.to_be_bytes());
+        entry.extend_from_slice(&HOUR.to_be_bytes());
+        entry.extend_from_slice(&0_u64.to_be_bytes());
+        entry.extend_from_slice(&[1, 0, who.len() as u8]);
+        entry.extend_from_slice(&who);
+        let mut content = Vec::new();
+        for text in [&b"title"[..], &b"body"[..]] {
+            content.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            content.extend_from_slice(text);
+        }
+        content.extend_from_slice(&u32::MAX.to_be_bytes());
+        let mut counters = vec![1];
+        for counter in [1_u64, 2, 75, 1_000, 1] {
+            counters.extend_from_slice(&counter.to_be_bytes());
+        }
+        counters.push(0);
+
+        BTreeMap::<EntryKey, EarlierRow, Memory>::init(manager.get(MEMORY_IDS.entries))
+            .insert(EntryKey::waiting(1, HOUR, id), EarlierRow(entry));
+        BTreeMap::<NotificationId, EarlierValue, Memory>::init(manager.get(MEMORY_IDS.content))
+            .insert(id, EarlierValue(content));
+        BTreeMap::<u64, EarlierValue, Memory>::init(manager.get(MEMORY_IDS.metrics))
+            .insert(u64::MAX, EarlierValue(counters));
+
+        let mut store = Store::new(manager, MEMORY_IDS);
+
+        assert_eq!(
+            store.state.get().storage_format_version,
+            STORAGE_FORMAT_VERSION
+        );
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(store.stored_content_bytes(), 0);
+        assert!(store.content_of(id).is_none());
+        assert!(store.hours().is_empty());
+        assert!(store
+            .add(alice(), note("new", Some("k"), None), HOUR, ROOMY, 0)
+            .is_some());
+        assert_eq!(store.take(10).len(), 1, "sending works");
+        assert_eq!(
+            Store::new(manager, MEMORY_IDS).backlog(),
+            1,
+            "and the next upgrade reads it back"
+        );
     }
 
     #[test]

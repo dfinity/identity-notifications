@@ -48,6 +48,7 @@ fn open_notifications() {
                 entries: MemoryId::new(10),
                 content: MemoryId::new(11),
                 metrics: MemoryId::new(12),
+                state: MemoryId::new(13),
             },
         )
     });
@@ -123,10 +124,11 @@ notifications still queued then are dropped.
 ## Upgrades
 
 Nothing to do beyond calling `init` again. The outbox, the content a channel
-may still pull, the hourly metrics and the learned batch limit live in the
-stable memories you hand over, so an upgrade neither serialises nor restores
-any of it — and `init` arms a flush again if anything was still waiting, since
-timers do not survive an upgrade either.
+may still pull and the hourly metrics live in the stable memories you hand
+over, so an upgrade neither serialises nor restores any of it, and `init` arms
+a flush again if anything was still waiting, since timers do not survive an
+upgrade either. The four memories are the library's alone: give it ids nothing
+else in the canister uses.
 
 ## Development
 

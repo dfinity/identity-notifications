@@ -19,6 +19,7 @@ const MEMORY_IDS: Memories = Memories {
     entries: MemoryId::new(0),
     content: MemoryId::new(1),
     metrics: MemoryId::new(2),
+    state: MemoryId::new(3),
 };
 const CAPACITY: u64 = 1_073_741_824;
 
