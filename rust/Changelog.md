@@ -25,6 +25,12 @@
   answer.
 * `misconfigured` is cleared once Internet Identity accepts a batch, so
   `metrics()` stops reporting a misconfiguration the operator has fixed.
+* At the capacity ceiling, a notification waiting for a later attempt is shed
+  along with those waiting to be sent: the lowest urgency first, and within it
+  the soonest to expire. A backlog parked by a refused configuration no longer
+  keeps an urgent notification out.
+* A notification deferred past its expiry is cleaned up when it expires,
+  rather than at the retry.
 * A pull's origin is compared in Internet Identity's spelling of the configured
   origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
 * A receipt or an open a channel reports while its notification is in a batch

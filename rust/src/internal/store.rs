@@ -635,8 +635,10 @@ impl Store {
     /// Internet Identity asked for this one later, or the application's
     /// configuration refused its batch. Not a refusal of the notification, so
     /// it does not spend the second attempt.
+    /// The attempt is due by the notification's expiry at the latest, so an
+    /// entry that expires first is cleaned up then rather than at the retry.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
-        entry.due_at = retry_after;
+        entry.due_at = retry_after.min(entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
@@ -1036,25 +1038,45 @@ impl Store {
         }
     }
 
-    /// Sheds the outbox, lowest lane first. Never accepted content: a pull
-    /// has to find it.
+    /// Sheds the outbox, waiting and parked entries alike: the lowest lane
+    /// first, and within a lane the soonest to expire first. Never accepted
+    /// content or a batch that is out: a pull has to find it.
     fn shed(&mut self, capacity_bytes: u64, needed: u64) {
         for lane in (0..LANES).rev() {
+            let mut parked: Vec<Entry> = self
+                .entries
+                .range(EntryKey::parked_start()..=EntryKey::parked_due_by(u64::MAX))
+                .filter_map(|row| match row.value() {
+                    Row::Entry(entry) if entry.lane == lane => Some(entry),
+                    _ => None,
+                })
+                .collect();
+            parked.sort_by_key(|entry| std::cmp::Reverse((entry.expires_at, entry.id)));
+
             while self.meta().bytes + needed > capacity_bytes {
-                let Some(entry) = self
+                let waiting = self
                     .entries
                     .range(EntryKey::lane_start(lane)..=EntryKey::lane_end(lane))
                     .next()
                     .and_then(|row| match row.value() {
                         Row::Entry(entry) => Some(entry),
                         Row::Slot(_) => None,
-                    })
-                else {
+                    });
+                let victim = match (waiting, parked.last()) {
+                    (Some(waiting), Some(soonest_parked))
+                        if soonest_parked.expires_at < waiting.expires_at =>
+                    {
+                        parked.pop()
+                    }
+                    (Some(waiting), _) => Some(waiting),
+                    (None, _) => parked.pop(),
+                };
+                let Some(victim) = victim else {
                     break;
                 };
 
-                self.unplace(entry.id);
-                self.release(entry.id);
+                self.unplace(victim.id);
+                self.release(victim.id);
             }
         }
     }
@@ -1451,6 +1473,61 @@ mod tests {
     }
 
     #[test]
+    fn the_ceiling_sheds_by_lane_then_by_expiry_whether_waiting_or_parked() {
+        // What one of these notifications costs, as the store counts it.
+        let size = {
+            let mut probe = store();
+            probe.add(alice(), note("x", Some("probe"), None), HOUR, ROOMY, 0);
+            probe.meta().bytes
+        };
+        let mut store = store();
+        let capacity = 4 * size;
+        let add = |store: &mut Store, key: &str, urgency: Urgency, expires_at: u64| {
+            store
+                .add(
+                    alice(),
+                    note("x", Some(key), Some(urgency)),
+                    expires_at,
+                    capacity,
+                    0,
+                )
+                .expect("room for it")
+        };
+
+        let parked = add(&mut store, "parked", Urgency::VeryLow, 2 * HOUR);
+        let refused = store.take(10).pop().unwrap();
+        store.defer(refused, MINUTE);
+        let soonest = add(&mut store, "soonest", Urgency::VeryLow, HOUR);
+        let latest = add(&mut store, "latest", Urgency::VeryLow, 3 * HOUR);
+        let normal = add(&mut store, "normal", Urgency::Normal, HOUR);
+
+        let mut shed = Vec::new();
+        for i in 0..4 {
+            add(&mut store, &format!("urgent-{i}"), Urgency::High, HOUR);
+            shed.extend(
+                [soonest, parked, latest, normal]
+                    .into_iter()
+                    .filter(|id| !store.holds(*id) && !shed.contains(id))
+                    .collect::<Vec<_>>(),
+            );
+        }
+
+        assert_eq!(shed, vec![soonest, parked, latest, normal]);
+        assert_eq!(store.backlog(), 4, "the urgent four");
+    }
+
+    #[test]
+    fn a_deferral_past_the_expiry_is_due_at_the_expiry() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let entry = store.take(1).pop().unwrap();
+
+        store.defer(entry, HOUR + MINUTE);
+
+        assert_eq!(store.next_due(), Some(HOUR));
+    }
+
+    #[test]
     fn a_sweep_frees_the_room_accepted_content_was_holding() {
         let mut store = store();
         // Room for one notification and no more.
@@ -1618,8 +1695,8 @@ mod tests {
 
         assert_eq!(
             store.next_due(),
-            Some(2 * MINUTE),
-            "still on II's timetable"
+            Some(MINUTE),
+            "due by the expiry of the window it was deferred in"
         );
         store.promote(2 * MINUTE);
         let batch = store.take(1);
@@ -1662,7 +1739,7 @@ mod tests {
         let mut store = store();
         assert_eq!(store.next_due(), None);
 
-        store.add(alice(), note("one", Some("k"), None), MINUTE, ROOMY, 0);
+        store.add(alice(), note("one", Some("k"), None), HOUR, ROOMY, 0);
         assert_eq!(store.next_due(), Some(0), "waiting, so now");
 
         let entry = store.take(1).pop().unwrap();

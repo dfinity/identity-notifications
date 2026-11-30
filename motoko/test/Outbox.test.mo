@@ -213,7 +213,8 @@ do {
   o.defer(batch[0], 2 * MINUTE);
 
   ignore o.add(alice, note("two", ?"k", null), 5 * MINUTE, 1_000_000, MINUTE);
-  assert o.nextDue() == ?(2 * MINUTE);
+  // Due by the expiry of the window it was deferred in.
+  assert o.nextDue() == ?MINUTE;
 
   o.promote(2 * MINUTE);
   let (live, expired) = o.sendable(o.take(1), 2 * MINUTE);
@@ -247,7 +248,7 @@ do {
   let o = Outbox.empty();
   assert o.nextDue() == null;
 
-  ignore o.add(alice, note("one", ?"k", null), MINUTE, 1_000_000, 0);
+  ignore o.add(alice, note("one", ?"k", null), HOUR, 1_000_000, 0);
   assert o.nextDue() == ?0;
 
   let batch = o.take(1);
@@ -278,4 +279,42 @@ do {
   o.dismiss(alice, "k");
   switch (o.entryOf(hers)) { case null {}; case (?_) assert false };
   switch (o.contentOf(hers)) { case null {}; case (?_) assert false }
+};
+
+// At the ceiling, waiting and parked entries are shed alike: the lowest lane
+// first, and within a lane the soonest to expire first.
+do {
+  let o = Outbox.empty();
+  let size = 66;
+  let room = 4 * size;
+  func add(key : Text, urgency : { #veryLow; #low; #normal; #high }, expiresAt : Int) : Nat64 = id(o.add(alice, note("x", ?key, ?urgency), expiresAt, room, 0));
+
+  let parked = add("parked", #veryLow, 2 * HOUR);
+  o.defer(o.take(10)[0], HOUR / 60);
+  let soonest = add("soonest", #veryLow, HOUR);
+  let latest = add("latest", #veryLow, 3 * HOUR);
+  let normal = add("normal", #normal, HOUR);
+
+  let shed = List.empty<Nat64>();
+  var i = 0;
+  while (i < 4) {
+    ignore add("urgent-" # debug_show i, #high, HOUR);
+    for (candidate in [soonest, parked, latest, normal].values()) {
+      if (not o.holds(candidate) and not shed.contains(Nat64.equal, candidate)) shed.add(candidate)
+    };
+    i += 1
+  };
+
+  assert shed.toArray() == [soonest, parked, latest, normal];
+  assert o.backlog() == 4
+};
+
+// A deferral past the expiry is due at the expiry.
+do {
+  let o = Outbox.empty();
+  ignore o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0);
+
+  o.defer(o.take(1)[0], 2 * HOUR);
+
+  assert o.nextDue() == ?HOUR
 }

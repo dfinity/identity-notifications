@@ -50,6 +50,9 @@ module {
     self.lanes[lane].size()
   };
 
+  /// The item that leads a lane, left in it.
+  public func peek<T>(self : State<T>, lane : Nat) : ?T = self.lanes[lane].peek();
+
   /// Up to `count` items, taking `weights[lane]` from each lane per cycle and
   /// moving on when a lane runs dry, so an empty lane donates its turns rather
   /// than holding a slot open.

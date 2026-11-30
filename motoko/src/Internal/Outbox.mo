@@ -1,5 +1,6 @@
 import Array "mo:core/Array";
 import Int "mo:core/Int";
+import Iter "mo:core/Iter";
 import List "mo:core/List";
 import Map "mo:core/Map";
 import Nat64 "mo:core/Nat64";
@@ -193,9 +194,11 @@ module {
 
   /// Internet Identity asked for this one later, or the application's
   /// configuration refused its batch. Not a refusal of the notification, so it
-  /// does not spend the second attempt.
+  /// does not spend the second attempt. The attempt is due by the
+  /// notification's expiry at the latest, so an entry that expires first is
+  /// cleaned up then rather than at the retry.
   public func defer(self : State, entry : Entry, retryAfter : Time.Time) {
-    place(self, entry, #parked, retryAfter)
+    place(self, entry, #parked, Int.min(retryAfter, entry.expiresAt))
   };
 
   /// Nothing was enqueued; the entry goes back unchanged.
@@ -378,18 +381,33 @@ module {
   };
 
   /// Nothing accepted is ever shed: Internet Identity may still deliver it and
-  /// a pull has to find content. What goes is the outbox, lowest lane first.
+  /// a pull has to find content. What goes is the outbox, waiting and parked
+  /// entries alike: the lowest lane first, and within a lane the soonest to
+  /// expire first.
   func shed(self : State, capacityBytes : Nat, needed : Nat) : Bool {
     var lane = LANES;
     while (lane > 0) {
       lane -= 1;
+      let parked = self.parked.values().filter(func(entry : Entry) : Bool = entry.lane == lane).toArray().sort(soonestExpiry);
+      var nextParked = 0;
+
       label shedding loop {
         if (self.bytes + needed <= capacityBytes) return true;
-        if (self.ready.laneSize(lane) == 0) break shedding;
 
-        let victims = self.ready.take<Entry>(laneOnly(lane), 1, soonestExpiry);
-        if (victims.size() == 0) break shedding;
-        forget(self, victims[0].id)
+        let soonestParked = if (nextParked < parked.size()) ?parked[nextParked] else null;
+        let victim = switch (self.ready.peek<Entry>(lane), soonestParked) {
+          case (?waiting, ?parkedEntry) if (parkedEntry.expiresAt < waiting.expiresAt) parkedEntry else waiting;
+          case (?waiting, null) waiting;
+          case (null, ?parkedEntry) parkedEntry;
+          case (null, null) break shedding
+        };
+
+        if (victim.stage == #parked) {
+          nextParked += 1
+        } else {
+          ignore self.ready.take<Entry>(laneOnly(lane), 1, soonestExpiry)
+        };
+        forget(self, victim.id)
       }
     };
     self.bytes + needed <= capacityBytes
