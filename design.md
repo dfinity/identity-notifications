@@ -1,12 +1,12 @@
 # Notification flow
 
 How a notification travels from an app's canister to a user's device and back:
-what each party calls, what it checks, and what it remembers. The library is
-the part an app links into its canister. Internet Identity decides who
-receives a notification and wakes their devices. A service worker on the device
-fetches the content from the app and shows it.
+what each party calls, with what, and what it gets back. The library is the part
+an app links into its canister. Internet Identity decides who receives a
+notification and wakes their devices. A service worker on the device fetches the
+content from the app and shows it.
 
-There are two ways a notification reaches the screen, and this document follows
+A notification reaches the screen in one of two ways, and this document follows
 both:
 
 - **Through Internet Identity's service worker.** The default. Internet
@@ -25,49 +25,111 @@ both:
 | Library | This package. It queues, batches and retries sends, stores the content until it expires, and serves it to the device that asks. |
 | Internet Identity | The II canister. It checks that the app may send, finds the recipient's devices, and sends each one a wake-up. |
 | App origin | The app's frontend origin. Its `/.well-known/ii-notification-senders` names the canisters that may send for it. |
-| Push service | The browser vendor's Web Push relay that a device's subscription names. It only ever carries an encrypted wake-up. |
+| Push service | The browser vendor's Web Push endpoint that a device's subscription names. It only ever carries an encrypted wake-up. |
 | II service worker | Internet Identity's worker on the device, for every browser without an installed web app of its own. |
 | App service worker | The installed web app's own worker, using `@icp-sdk/auth`. |
 
-The content never travels through Internet Identity or the push service. A
-wake-up names an inbox entry and nothing else, and the device fetches the title,
-body and metadata from the app canister itself.
+## Reading the diagrams
+
+The coloured bands say what travels in the calls inside them:
+
+| Band | What travels |
+| --- | --- |
+| 🟦 Blue | Ids only: which notification, for whom. No text. |
+| 🟩 Green | The content: title, body, url and metadata. Only ever between the app canister and a worker on the recipient's device. |
+| 🟧 Orange | An encrypted wake-up through the push service. It names an inbox entry and nothing else. |
+| 🟪 Purple | The user acting on the device. |
+
+Solid arrows are calls, dashed arrows their replies, and open arrowheads
+messages nobody waits on. Grey boxes group what runs on one machine.
+
+## At a glance
+
+```mermaid
+sequenceDiagram
+    box rgba(148,163,184,0.12) Internet Computer
+        participant App as App canister<br/>with the library
+        participant II as Internet Identity
+    end
+    participant Push as Push service
+    box rgba(148,163,184,0.12) Recipient's device
+        participant SW as Service worker
+        actor User
+    end
+
+    rect rgba(59,130,246,0.14)
+        App->>II: app_send_notification: ids and recipients
+        II-->>App: which were not accepted, and why
+    end
+    rect rgba(249,115,22,0.16)
+        II-)Push: encrypted wake-up naming an inbox entry
+        Push-)SW: push event
+    end
+    rect rgba(59,130,246,0.14)
+        SW->>II: which notification is this entry?
+        II-->>SW: canister id and notification id
+    end
+    rect rgba(34,197,94,0.16)
+        SW->>App: _internet_identity_notification_content(id)
+        App-->>SW: title, body, url, metadata
+    end
+    SW->>User: notification
+    rect rgba(168,85,247,0.14)
+        User->>SW: click
+    end
+    rect rgba(59,130,246,0.14)
+        SW->>App: _internet_identity_notification_opened(id)
+    end
+```
+
+The content never travels through Internet Identity or the push service.
 
 ## 1. Sending
 
-The app calls `send` and returns. The library collects sends for a short
-window and hands them to Internet Identity as one batch.
+The app calls `send` and returns at once. The library stores the content,
+collects sends for two seconds, and hands Internet Identity one batch of ids.
+The examples follow the chat app: Alice writes in a room, and Bob is notified.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Sender as Sender's browser
-    participant App as App canister
-    participant Lib as Library
+    actor Alice as Alice's browser
+    box rgba(148,163,184,0.12) Chat canister
+        participant App as App code
+        participant Lib as Library
+    end
     participant II as Internet Identity
     participant Origin as App origin
 
-    Sender->>App: send(text) as the sender
-    App->>Lib: send(recipient, notification)
-    Note over Lib: title, body, url, key and metadata,<br/>here metadata = { sender: Text(sender principal) }
-    Lib->>Lib: store the content, queue the send
-    Note over Lib: a timer flushes the queue after a short coalesce window
+    rect rgba(34,197,94,0.16)
+        Alice->>App: send(text), as Alice
+        App->>Lib: send(bob, Notification {<br/>title: "Alice", body: text, url, key,<br/>metadata: [("sender", Text(alice))] })
+        Lib->>Lib: id = hash(bob, key), or the next unkeyed id<br/>store the content under id, queue the id
+    end
+    Note over Lib: a timer flushes the queue two seconds later
 
-    Lib->>II: app_send_notification(origin, derivation origin, batch)
-    II->>Origin: GET /.well-known/ii-notification-senders (cached)
-    Origin-->>II: { senders: [app canister] }
+    rect rgba(59,130,246,0.14)
+        Lib->>II: app_send_notification({ origin, derivation_origin?,<br/>notifications: [{ id, recipient: bob, expires_at?, urgency? }] })
+        II->>Origin: GET /.well-known/ii-notification-senders (cached)
+        Origin-->>II: { senders: [chat canister] }
 
-    alt the app canister is not listed
-        II-->>Lib: Err(NoSuchSender)
-        Lib->>Lib: report misconfigured, try the batch again a minute later
-    else the sender list is still being fetched
-        II-->>Lib: Ok, every notification Deferred
-        Lib->>Lib: try again at the time II asked for
-    else listed
-        II->>II: validate, put the batch in the backlog
-        II-->>Lib: Ok(not accepted, with a reason each)
-        Lib->>Lib: accepted ones wait for a pull until they expire
-        Lib->>Lib: refused ones get one more attempt later in their window
+        alt the chat canister is not listed
+            II-->>Lib: Err(NoSuchSender)
+            Note over Lib: reported as misconfigured, the batch is tried again a minute later
+        else the frontend is not listed by its derivation origin
+            II-->>Lib: Err(NoSuchFrontend)
+            Note over Lib: the same
+        else the batch is larger than II takes
+            II-->>Lib: Err(TooManyNotifications { limit })
+            Note over Lib: sent again in batches of limit
+        else the sender list is still being fetched
+            II-->>Lib: Ok({ not_accepted: every one Deferred { retry_after } })
+            Note over Lib: tried again at retry_after
+        else listed
+            II->>II: each into the recipient's backlog
+            II-->>Lib: Ok({ not_accepted: [{ id, recipient, reason }] })
+            Note over Lib: accepted: content kept until it expires<br/>NoSuchRecipient or NoChannel: one more attempt later in its window
+        end
     end
 ```
 
@@ -76,124 +138,226 @@ What each side keeps:
 - **The library** keeps the content of every notification until it expires, so
   any device woken for it can still fetch it. A send under a `key` replaces the
   earlier one with that key. `dismiss` takes a notification back. The ones
-  still queued are not sent, and devices woken for one already sent leave it
-  alone.
+  still queued are not sent, and a device woken for one already sent finds it
+  marked `dismissed` and leaves it alone, whichever worker fetched it.
 - **Internet Identity** keeps only which notification to deliver to which
   identity, never its text.
 
-## 2. Delivery through Internet Identity's service worker
+## 2. Waking the devices
 
-While the recipient's identity allows the app to notify it, Internet Identity
-puts an entry in the inbox of each of its browsers registered for
-notifications, and sends a wake-up for it. The worker turns the wake-up into a notification by fetching the content
-from the app, with a delegation Internet Identity mints for that one purpose.
+Internet Identity works through its backlog on a timer, most urgent first. For
+each of the recipient's browsers that allows the app to notify it, it puts an
+entry in that browser's inbox and posts a wake-up to the push service the
+browser subscribed with. Where the app's installed web app subscribed on that
+browser, the wake-up goes to the app's worker instead of Internet Identity's.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant II as Internet Identity
     participant Push as Push service
-    participant SW as II service worker
-    participant App as App canister and library
-    actor User
-
-    II->>II: deposit an inbox entry for the browser
-    II->>Push: wake-up, encrypted for the browser, naming the entry
-    Push->>SW: push event, decrypted by the browser
-
-    SW->>II: browser_get_notification(entry), signed with the browser's key
-    II-->>SW: app canister, notification id, origin, account
-
-    opt no pull delegation held for this app and account
-        SW->>SW: show a placeholder notification
-        SW->>II: prepare_notification_delegation, then get_notification_delegation
-        II-->>SW: a delegation for pulling only, and signed caller info
+    box rgba(148,163,184,0.12) Bob's device
+        participant IISW as II service worker
+        participant AppSW as App service worker
     end
 
-    SW->>App: _internet_identity_notification_content(id), with II's caller info
-    App->>App: check II signed it, for this app's origin, for the recipient's account
-    alt dismissed or expired
-        App-->>SW: none
-        SW->>SW: close any copy on screen
-        SW->>II: browser_remove_notification(entry)
+    II->>II: take from the backlog, most urgent first
+    II->>II: bob's principal for this origin, to his identity,<br/>to its browsers that allow the app
+    loop each of those browsers
+        II->>II: inbox entry { inbox_notification_id,<br/>canister_id, id, origin, account, expires_at }
+        alt the app's installed web app subscribed on this browser
+            rect rgba(249,115,22,0.16)
+                II-)Push: POST to the app's subscription<br/>VAPID, TTL, Urgency headers<br/>body: encrypted { inbox_notification_id }
+                Push-)AppSW: push event
+            end
+        else
+            rect rgba(249,115,22,0.16)
+                II-)Push: POST to Internet Identity's subscription<br/>VAPID, TTL, Urgency headers<br/>body: encrypted { anchor_number, browser_id, inbox_notification_id }
+                Push-)IISW: push event
+            end
+        end
+    end
+```
+
+## 3. Showing it through Internet Identity's service worker
+
+The worker turns the wake-up into a notification by fetching the content from
+the app, with a delegation Internet Identity mints for that one purpose.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Push as Push service
+    box rgba(148,163,184,0.12) Bob's device
+        participant SW as II service worker
+        actor User as Bob
+    end
+    participant II as Internet Identity
+    participant App as Chat canister<br/>with the library
+
+    rect rgba(249,115,22,0.16)
+        Push-)SW: push { anchor_number, browser_id, inbox_notification_id }
+    end
+    rect rgba(59,130,246,0.14)
+        SW->>II: browser_get_notification({ anchor_number,<br/>browser_id, inbox_notification_id }), signed by the browser
+        II-->>SW: Ok({ notification: [{ origin, account_number, canister_id, id }] })
+    end
+
+    opt no pull delegation held for this origin and account
+        SW->>User: placeholder notification
+        rect rgba(59,130,246,0.14)
+            SW->>II: prepare_notification_delegation({ anchor_number,<br/>origin, account_number, session_key })
+            II-->>SW: Ok({ user_key, expiration, sender_info })
+            SW->>II: get_notification_delegation({ anchor_number,<br/>origin, account_number, session_key, expiration })
+            II-->>SW: Ok({ signed_delegation, sender_info_signature })
+        end
+    end
+
+    rect rgba(34,197,94,0.16)
+        SW->>App: _internet_identity_notification_content(id)<br/>with sender_info and its signature
+        App->>App: II signed it, for this app's origin,<br/>and its account is the recipient
+        alt expired
+            App-->>SW: null
+            SW->>User: close any copy on screen, by its tag
+        else
+            App-->>SW: { title, body, url, metadata, dismissed }
+        end
+    end
+    loop each other notification of this app still on screen
+        rect rgba(34,197,94,0.16)
+            SW->>App: _internet_identity_notification_content(its id)
+            App-->>SW: { ..., dismissed } or null
+        end
+        opt dismissed or expired
+            SW->>User: close it
+        end
+    end
+    alt dismissed
+        SW->>User: nothing, or where every push must show something,<br/>the same notification again, silently, under its tag
     else
-        App-->>SW: title, body, url
-        SW->>User: "App name · title", body, the app's icon
-        SW->>App: _internet_identity_notification_received(id)
-        SW->>II: browser_remove_notification(entry)
+        SW->>User: "Chat · Alice", body, the app's icon
+    end
+    par
+        rect rgba(59,130,246,0.14)
+            SW->>App: _internet_identity_notification_received(id), if shown
+        end
+    and
+        rect rgba(59,130,246,0.14)
+            SW->>II: browser_remove_notification({ anchor_number,<br/>browser_id, inbox_notification_id, not_shown? })
+        end
     end
 
-    User->>SW: click
-    SW->>User: open the url, where the app allows it, or the app
-    SW->>App: _internet_identity_notification_opened(id), same delegation
+    rect rgba(168,85,247,0.14)
+        User->>SW: notificationclick
+    end
+    SW->>User: open the url, where the app's origin serves it, or the app
+    rect rgba(59,130,246,0.14)
+        SW->>App: _internet_identity_notification_opened(id), same delegation
+    end
 ```
 
 Notes:
 
 - The pull delegation can read notifications and nothing else. Its principal is
   derived from the account's seed but is not the account's principal. The app
-  reads the account from the caller info, which the IC verifies before the call
-  runs. The caller principal carries no authority.
+  reads the account from `sender_info`, which the IC checks against its
+  signature before the call runs. The caller principal carries no authority.
 - The sender's name and icon come from the app origin's published metadata, and
   lead the title, so an app cannot pose as another in its own text.
-- Metadata is not shown here. Internet Identity's worker has no use for it.
+- Internet Identity's worker gets the metadata with the rest of the content,
+  and has no use for it.
+- A dismissal reaches a device only with its next wake-up, since nothing is
+  pushed for the dismissal itself. On every wake-up, before it shows anything,
+  the worker asks for each of the app's notifications still on screen and
+  closes those the app dismissed or that expired. It asks first because on
+  Chrome, listing notifications right after showing one leaves the new one
+  unclickable.
+- A wake-up for a notification already dismissed shows nothing where the
+  browser allows a push that shows nothing. Safari wants a notification for
+  every push, so there the notification is shown again, silently, under its
+  own tag, and the next wake-up closes it.
 
-## 3. Delivery through the app's own service worker: the chat app
+## 4. Showing it through the app's own service worker: the chat app
 
 An installed web app subscribes its own worker through `@icp-sdk/auth`
-(`subscribeToNotifications`). For that browser, Internet Identity then sends
-the wake-up to the app's worker instead of its own. The worker fetches the
-content as the signed-in user, which the library allows because the caller is
-the recipient. It can then show the notification its own way.
+(`subscribeToNotifications`). The worker fetches the content as the signed-in
+user, which the library allows because the caller is the recipient. It can then
+show the notification its own way.
 
-The chat app sends the message's author as metadata, `{ sender: Text(principal) }`.
-Its worker draws that author's avatar as the notification's icon, and adds a
-reply field, so the recipient can answer without opening the app.
+The chat app sends the message's author as metadata,
+`[("sender", Text(principal))]`. Its worker draws that author's avatar as the
+notification's icon, and adds a reply field, so Bob can answer without opening
+the app.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant II as Internet Identity
     participant Push as Push service
-    participant SW as Chat service worker
-    participant App as Chat canister and library
-    actor User
+    box rgba(148,163,184,0.12) Bob's device
+        participant SW as Chat service worker
+        actor User as Bob
+    end
+    participant II as Internet Identity
+    participant App as Chat canister<br/>with the library
 
-    II->>II: deposit an inbox entry for the installed app
-    II->>Push: wake-up, encrypted for the app's subscription
-    Push->>SW: push event
-
-    SW->>SW: authClient.fetchNotificationPayload(event)
-    activate SW
-    SW->>II: app_get_pwa_notification(entry), as the signed-in user
-    II-->>SW: chat canister, notification id
-    SW->>App: _internet_identity_notification_content(id), as the user
-    App->>App: check the caller is the recipient
-    App-->>SW: title, body, url, metadata { sender }, dismissed
-    deactivate SW
-
-    alt dismissed
-        SW->>SW: show nothing, where the browser allows it
-        SW->>II: app_remove_pwa_notification(entry)
-    else
-        SW->>SW: draw the sender's avatar from metadata.sender
-        SW->>User: notification with the avatar icon and a Reply field
-        SW->>App: _internet_identity_notification_received(id)
-        SW->>II: app_remove_pwa_notification(entry)
+    rect rgba(249,115,22,0.16)
+        Push-)SW: push { inbox_notification_id }
+    end
+    Note over SW: authClient.fetchNotificationPayload(event)
+    rect rgba(59,130,246,0.14)
+        SW->>II: app_get_pwa_notification({ inbox_notification_id }), as Bob
+        II-->>SW: Ok({ notification: [{ canister_id, id }] })
+    end
+    rect rgba(34,197,94,0.16)
+        SW->>App: _internet_identity_notification_content(id), as Bob
+        App->>App: the caller is the recipient
+        App-->>SW: { title, body, url,<br/>metadata: [("sender", Text(alice))], dismissed }
+    end
+    loop each other notification of this app still on screen
+        rect rgba(34,197,94,0.16)
+            SW->>App: _internet_identity_notification_content(its id), as Bob
+            App-->>SW: { ..., dismissed } or null
+        end
+        opt dismissed or expired
+            SW->>User: close it
+        end
     end
 
-    alt the user types a reply in the notification
-        User->>SW: notificationclick, action reply, with the text
-        SW->>App: _internet_identity_notification_opened(id)
-        SW->>App: send(text), then mark_read, as the user
+    alt dismissed
+        SW->>User: nothing, or where every push must show something,<br/>the same notification again, silently, under its tag
+    else
+        SW->>SW: metadata.sender is Alice: draw her avatar
+        SW->>User: showNotification("Alice", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] })
+        rect rgba(59,130,246,0.14)
+            SW->>App: _internet_identity_notification_received(id), as Bob
+        end
+    end
+    rect rgba(59,130,246,0.14)
+        SW->>II: app_remove_pwa_notification({ inbox_notification_id,<br/>not_shown?, frontend_origin? }), as Bob
+    end
+
+    alt Bob types a reply in the notification
+        rect rgba(168,85,247,0.14)
+            User->>SW: notificationclick { action: "reply", reply: text }
+        end
+        rect rgba(59,130,246,0.14)
+            SW->>App: _internet_identity_notification_opened(id), as Bob
+        end
+        rect rgba(34,197,94,0.16)
+            SW->>App: send(text), then mark_read(null), as Bob
+        end
         alt sent
-            SW->>User: the same notification again, quietly, with "You: text" under it
+            SW->>User: the same notification again, silently,<br/>with "You: text" under it
         else could not be sent
             SW->>User: open the app with the reply in the composer
         end
-    else the user clicks the notification
-        User->>SW: notificationclick
-        SW->>App: _internet_identity_notification_opened(id)
+    else Bob clicks the notification
+        rect rgba(168,85,247,0.14)
+            User->>SW: notificationclick
+        end
+        rect rgba(59,130,246,0.14)
+            SW->>App: _internet_identity_notification_opened(id), as Bob
+        end
         SW->>User: focus or open the app at the url
     end
 ```
@@ -202,11 +366,10 @@ Notes:
 
 - The reply is an ordinary call to the chat canister, as the signed-in user.
   The worker holds the same session the app's pages do, so it needs nothing
-  from Internet Identity to send it. The reply notifies the other members of
-  the room through the same flow, starting at section 1.
-- A browser that wants a visible notification for every push, such as Safari,
-  gets the dismissed notification shown again, quietly, under its own tag. The
-  next wake-up closes it.
+  from Internet Identity to send it. The reply notifies Alice through the same
+  flow, starting at section 1.
+- Dismissed notifications are handled as in section 3: closed on screen at the
+  next wake-up, and not shown when the wake-up is for one already dismissed.
 - The app's worker reports received and opened itself. Internet Identity's
   worker never sees these notifications.
 
@@ -216,5 +379,6 @@ Notes:
 | --- | --- | --- |
 | `app_send_notification` | The library, as the app canister | The canister is in the origin's published sender list. |
 | `browser_get_notification`, `browser_remove_notification` | Internet Identity's worker | The call is signed with the browser's own key. |
+| `prepare_notification_delegation`, `get_notification_delegation` | Internet Identity's worker | The call is signed with the key of one of the identity's browsers that receive notifications. |
 | `app_get_pwa_notification`, `app_remove_pwa_notification` | The app's worker, as the signed-in user | The session belongs to the identity whose inbox it reads. |
-| `_internet_identity_notification_content`, `_received`, `_opened` | Either worker | Internet Identity signed the caller info for this app's origin and the recipient's account, or the caller is the recipient. |
+| `_internet_identity_notification_content`, `_received`, `_opened` | Either worker | Internet Identity signed the `sender_info` for this app's origin and the recipient's account, or the caller is the recipient. |
