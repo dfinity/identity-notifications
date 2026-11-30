@@ -55,6 +55,15 @@
   notification counted as dropped when it expired, as if no channel had shown
   it.
 
+### Upgrading from 0.1
+
+1. Pass a fourth `MemoryId`, one nothing else in the canister uses, as
+   `Memories.state`.
+2. Handle `Misconfigured::NotListedFrontend` in any `match` that names every
+   variant.
+3. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
+   notifications still queued are dropped, and nothing traps.
+
 ## 0.1.2
 
 * A receipt, and a drop after Internet Identity was unreachable twice, count
