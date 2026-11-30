@@ -29,10 +29,10 @@ actor {
   let readUpTo = Map.empty<Principal, Map.Map<Text, Time.Time>>();
   let readAt = Map.empty<Principal, Map.Map<Text, Time.Time>>();
 
-  /// Someone whose page reported a read of the conversation this recently is
-  /// looking at it, so a new message there needs no notification. It covers
-  /// the 5 second report interval, the time an update call takes to land, and
-  /// one late or missed report.
+  /// Someone whose page reported this conversation this recently is looking
+  /// at it, so a new message there needs no notification; other conversations
+  /// still notify them. It covers the 5 second report interval, the time an
+  /// update call takes to land, and one late or missed report.
   let lookingWindow : Time.Time = 10_000_000_000;
 
   /// One-to-one conversations are named by their two members, so both sides
@@ -102,8 +102,11 @@ actor {
   /// mark something unread again. The notification is stale only once nothing
   /// in the conversation is unread.
   ///
-  /// The page calls this every 5 seconds while it has focus, even with nothing
-  /// new to read, so the canister knows who is looking.
+  /// The page also calls this every 5 seconds, even with nothing new to read,
+  /// while the conversation is open, the page is visible and focused, and
+  /// there was real input in the last 60 seconds, so the canister knows who is
+  /// looking at which conversation. Focus alone would let a page nobody sits
+  /// at silence every other device.
   public shared ({ caller }) func markRead(id : Text, upTo : Time.Time) : async () {
     memberEntries(readUpTo, caller).add(Text.compare, id, upTo);
     memberEntries(readAt, caller).add(Text.compare, id, Time.now());

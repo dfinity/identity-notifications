@@ -21,10 +21,10 @@ const CHATS_MEMORY: MemoryId = MemoryId::new(0);
 const READ_MEMORY: MemoryId = MemoryId::new(4);
 const READ_AT_MEMORY: MemoryId = MemoryId::new(6);
 
-/// Someone whose page reported a read of the conversation this recently is
-/// looking at it, so a new message there needs no notification. It covers the
-/// 5 second report interval, the time an update call takes to land, and one
-/// late or missed report.
+/// Someone whose page reported this conversation this recently is looking at
+/// it, so a new message there needs no notification; other conversations still
+/// notify them. It covers the 5 second report interval, the time an update call
+/// takes to land, and one late or missed report.
 const LOOKING_WINDOW_NANOS: u64 = 10_000_000_000;
 
 // The two endpoints Internet Identity calls. Nothing else to wire up.
@@ -176,8 +176,11 @@ fn post(id: &str, from: Principal, text: String) {
 /// mark something unread again. The notification is stale only once nothing in
 /// the conversation is unread.
 ///
-/// The page calls this every 5 seconds while it has focus, even with nothing
-/// new to read, so the canister knows who is looking.
+/// The page also calls this every 5 seconds, even with nothing new to read,
+/// while the conversation is open, the page is visible and focused, and there
+/// was real input in the last 60 seconds, so the canister knows who is looking
+/// at which conversation. Focus alone would let a page nobody sits at silence
+/// every other device.
 #[update]
 fn mark_read(id: String, up_to: u64) {
     let caller = msg_caller();

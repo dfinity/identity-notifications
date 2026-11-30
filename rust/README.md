@@ -88,16 +88,19 @@ notifications::dismiss(recipient, &format!("chat-{from}")); // no longer needs a
 notifications::metrics();                        // the pipeline, hour by hour
 ```
 
-Skip `send` for a recipient who is looking at the conversation already. While
-the app's page has focus, it reports to the canister every 5 seconds, even with
-nothing new to read: a heartbeat, not only a read marker. The canister skips
-`send` for a recipient whose last report executed within the last 10 seconds of
-canister time. Ten covers the 5 second interval, about 2 seconds for an update
-call to land, and one late or missed beat; anything shorter makes a notification
-flash up whenever one report is slow. Deciding at send time means the push
-never races the page's reports, because the canister already sees them. Call
-`dismiss` in the same call that records a read, so a notification read later,
-or on another device, closes too.
+Skip `send` to a recipient who is looking at what the notification is about
+already: the thing its `key` names. Every 5 seconds the app's page reports what
+it shows, but only while the page is visible and focused and there was real
+input (pointer, key, touch or wheel) in the last 60 seconds. Focus alone is not
+enough: a focused page nobody sits at would silence every other device. The
+canister skips `send` about that thing to a recipient whose last report of it
+executed within the last 10 seconds of canister time; notifications about
+anything else still go out. Ten covers the 5 second interval, about 2 seconds
+for an update call to land, and one late or missed report; anything shorter
+makes a notification flash up whenever one report is slow. Deciding at send
+time means the push never races the page's reports, because the canister
+already sees them. Call `dismiss` in the same call that records what the person
+has seen, so a notification seen later, or on another device, closes too.
 
 Configuration is four environment variables, two of them optional:
 
