@@ -88,20 +88,6 @@ notifications::dismiss(recipient, &format!("chat-{from}")); // no longer needs a
 notifications::metrics();                        // the pipeline, hour by hour
 ```
 
-Skip `send` to a recipient who is looking at what the notification is about
-already: the thing its `key` names. Every 5 seconds the app's page reports what
-it shows, but only while the page is visible and focused and there was real
-input (pointer, key, touch or wheel) in the last 60 seconds. Focus alone is not
-enough: a focused page nobody sits at would silence every other device. The
-canister skips `send` about that thing to a recipient whose last report of it
-executed within the last 10 seconds of canister time; notifications about
-anything else still go out. Ten covers the 5 second interval, about 2 seconds
-for an update call to land, and one late or missed report; anything shorter
-makes a notification flash up whenever one report is slow. Deciding at send
-time means the push never races the page's reports, because the canister
-already sees them. Call `dismiss` in the same call that records what the person
-has seen, so a notification seen later, or on another device, closes too.
-
 Configuration is four environment variables, two of them optional:
 
 ```yaml
@@ -122,18 +108,22 @@ canisters:
 | `notification_derivation_origin` | Optional. The derivation origin `notification_origin` signs in with, where it is not its own. | The frontend's sign-in code picks it, as the `derivationOrigin` it passes to Internet Identity, so the canister cannot work it out and has to be told. Unset while the frontend signs in with one: Internet Identity reads the sender list and looks for the recipients at the frontend's origin instead. Where that list names this canister, the recipients have no account there: each is answered no such recipient, tried once more and dropped. |
 | `notification_capacity_mb` | Optional. The most the outbox holds, in megabytes; 1024 by default. | The outbox is in this canister's own stable memory, in the memories given to `init`, and holds each notification until Internet Identity takes it and its content until it expires. When a new one does not fit, others are shed to make room, waiting or set aside for another attempt alike: the least urgent first, and within that the soonest to expire. One that still does not fit is dropped. |
 
-Leave `notification_derivation_origin` unset when the frontend signs in as
-itself. Set it when the frontend signs in with a `derivationOrigin`, such as one
-frontend of a suite that shares the accounts of another origin: its users are
-that application's users, so Internet Identity delivers to them there, and pulls
-the content as them there. The application must list the frontend in its
-`/.well-known/ii-alternative-origins`, and its sender list must name this
-canister. Where it does not list the frontend, `metrics()` reports
-`NotListedFrontend` under `misconfigured`, and the notifications wait in the
-outbox until it does or they expire.
+Set `notification_derivation_origin` only when the frontend signs in with a
+`derivationOrigin`. Notifications then go to the users of that origin, which
+must list this frontend in `/.well-known/ii-alternative-origins` and this
+canister in its sender list. Until it does, `metrics()` reports
+`NotListedFrontend` and the notifications wait in the outbox.
 
 Set both once. Changing either changes every user's principal, and
 notifications still queued then are dropped.
+
+### Not notifying someone who is already looking
+
+Decide in your canister before calling `send`. While a page is visible,
+focused and in use (input in the last minute), it tells your canister every 5
+seconds what it shows. Skip `send` about that to a recipient whose last report
+is under 10 seconds old, and call `dismiss` in the same call that records the
+report.
 
 ## Upgrades
 
