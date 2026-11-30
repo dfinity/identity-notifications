@@ -19,6 +19,11 @@ type Memory = VirtualMemory<DefaultMemoryImpl>;
 /// below.
 const CHATS_MEMORY: MemoryId = MemoryId::new(0);
 const READ_MEMORY: MemoryId = MemoryId::new(4);
+const READ_AT_MEMORY: MemoryId = MemoryId::new(6);
+
+/// Someone who read the conversation this recently is looking at it, so a new
+/// message there needs no notification.
+const LOOKING_WINDOW_NANOS: u64 = 10_000_000_000;
 
 // The two endpoints Internet Identity calls. Nothing else to wire up.
 notifications::endpoints!();
@@ -62,6 +67,10 @@ thread_local! {
 
     static READ: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
         StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(READ_MEMORY))),
+    );
+
+    static READ_AT: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(READ_AT_MEMORY))),
     );
 }
 
@@ -118,7 +127,8 @@ fn send_to_group(id: String, text: String) {
     post(&id, msg_caller(), text);
 }
 
-/// Everyone in the conversation except the sender hears about it.
+/// Everyone in the conversation except the sender hears about it, unless they
+/// are reading it right now.
 fn post(id: &str, from: Principal, text: String) {
     let members = CHATS.with_borrow_mut(|chats| {
         let Some(mut conversation) = chats.get(&id.to_string()) else {
@@ -134,7 +144,17 @@ fn post(id: &str, from: Principal, text: String) {
         members
     });
 
-    for member in members.into_iter().filter(|member| *member != from) {
+    let now = time();
+    let is_looking = |member: &Principal| {
+        READ_AT
+            .with_borrow(|read_at| read_at.get(&format!("{member}|{id}")))
+            .is_some_and(|at| now.saturating_sub(at) < LOOKING_WINDOW_NANOS)
+    };
+
+    for member in members
+        .into_iter()
+        .filter(|member| *member != from && !is_looking(member))
+    {
         notifications::send(
             member,
             Notification {
@@ -157,6 +177,7 @@ fn post(id: &str, from: Principal, text: String) {
 fn mark_read(id: String, up_to: u64) {
     let caller = msg_caller();
     READ.with_borrow_mut(|read| read.insert(format!("{caller}|{id}"), up_to));
+    READ_AT.with_borrow_mut(|read_at| read_at.insert(format!("{caller}|{id}"), time()));
 
     let newest = CHATS.with_borrow(|chats| {
         chats
@@ -207,8 +228,8 @@ fn post_upgrade() {
     open_notifications();
 }
 
-/// Which memory each part of the library gets. Ids 1 to 3 are its; this app
-/// keeps out of them.
+/// Which memory each part of the library gets. Ids 1, 2, 3 and 5 are its; this
+/// app keeps out of them.
 fn open_notifications() {
     MEMORIES.with_borrow(|manager| {
         notifications::init(

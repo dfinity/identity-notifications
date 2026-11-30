@@ -88,6 +88,13 @@ notifications::dismiss(recipient, &format!("chat-{from}")); // no longer needs a
 notifications::metrics();                        // the pipeline, hour by hour
 ```
 
+Skip `send` for a recipient who is looking at the conversation already: one who
+recorded a read of it within the last few seconds. Deciding when the
+notification arrives would race the push against the page's own reads; deciding
+at send time does not, because the canister already sees those reads. Then call
+`dismiss` in the same call that records a read, so a notification read later,
+or on another device, closes too. Together, nothing races.
+
 Configuration is four environment variables, two of them optional:
 
 ```yaml

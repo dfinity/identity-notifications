@@ -27,6 +27,11 @@ actor {
 
   let conversations = Map.empty<Text, Conversation>();
   let readUpTo = Map.empty<Principal, Map.Map<Text, Time.Time>>();
+  let readAt = Map.empty<Principal, Map.Map<Text, Time.Time>>();
+
+  /// Someone who read the conversation this recently is looking at it, so a
+  /// new message there needs no notification.
+  let lookingWindow : Time.Time = 10_000_000_000;
 
   /// One-to-one conversations are named by their two members, so both sides
   /// arrive at the same one.
@@ -66,12 +71,14 @@ actor {
     }
   };
 
-  /// Everyone in the conversation except the sender hears about it.
+  /// Everyone in the conversation except the sender hears about it, unless
+  /// they are reading it right now.
   func post<system>(conversation : Conversation, from : Principal, text : Text) {
-    conversation.messages.add({ from; text; at = Time.now() });
+    let now = Time.now();
+    conversation.messages.add({ from; text; at = now });
 
     for (member in conversation.members.values()) {
-      if (member != from) {
+      if (member != from and not isLooking(member, conversation.id, now)) {
         notifications.send<system>(
           member,
           {
@@ -93,15 +100,8 @@ actor {
   /// mark something unread again. The notification is stale only once nothing
   /// in the conversation is unread.
   public shared ({ caller }) func markRead(id : Text, upTo : Time.Time) : async () {
-    let mine = switch (readUpTo.get(Principal.compare, caller)) {
-      case (?existing) existing;
-      case null {
-        let fresh = Map.empty<Text, Time.Time>();
-        readUpTo.add(Principal.compare, caller, fresh);
-        fresh
-      }
-    };
-    mine.add(Text.compare, id, upTo);
+    memberEntries(readUpTo, caller).add(Text.compare, id, upTo);
+    memberEntries(readAt, caller).add(Text.compare, id, Time.now());
 
     switch (conversations.get(Text.compare, id)) {
       case (?conversation) switch (conversation.messages.last()) {
@@ -109,6 +109,30 @@ actor {
         case null {}
       };
       case null {}
+    }
+  };
+
+  func isLooking(member : Principal, id : Text, now : Time.Time) : Bool {
+    switch (readAt.get(Principal.compare, member)) {
+      case (?mine) switch (mine.get(Text.compare, id)) {
+        case (?at) now - at < lookingWindow;
+        case null false
+      };
+      case null false
+    }
+  };
+
+  func memberEntries(
+    entries : Map.Map<Principal, Map.Map<Text, Time.Time>>,
+    member : Principal
+  ) : Map.Map<Text, Time.Time> {
+    switch (entries.get(Principal.compare, member)) {
+      case (?existing) existing;
+      case null {
+        let fresh = Map.empty<Text, Time.Time>();
+        entries.add(Principal.compare, member, fresh);
+        fresh
+      }
     }
   };
 
