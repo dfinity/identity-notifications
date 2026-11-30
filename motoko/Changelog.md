@@ -22,13 +22,15 @@
   none. One still waiting in the outbox leaves it as before, and one dismissed
   while it waits for a second attempt is never sent and not counted as
   dropped. Sending again under its key makes it live again.
-* A notification can carry `metadata`, app-defined text for the app's own
-  service worker, such as the id of the user who sent a message so it can draw
-  their avatar. It is stored with the content and returned by
+* A notification can carry `metadata` for the app's own service worker, such
+  as the id of the user who sent a message so it can draw their avatar: an
+  ICRC-3 map of names to `Types.Value`s, so typed values and binary data need
+  no encoding of the app's own. It is stored with the content and returned by
   `_internet_identity_notification_content` in the new `metadata` field of
   `Types.Content`, so only the recipient reads it, and Internet Identity never
-  shows it. It counts toward `notification_capacity_mb` like the title, body
-  and url.
+  shows it. It counts toward `notification_capacity_mb` with every name and
+  value it holds, and one nesting deeper than `Types.METADATA_DEPTH_LIMIT` is
+  refused like a notification over the ceiling.
 * Breaking change: `Types.Notification` has a new field, `metadata`, and a
   Motoko record has no defaults, so every notification an app builds needs
   `metadata = null` where it sets none.

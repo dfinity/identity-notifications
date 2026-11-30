@@ -11,12 +11,15 @@
   before.
 * Breaking change: `Content` has a new field, `dismissed`, so code that builds
   one names it too.
-* A notification can carry `metadata`, app-defined text for the app's own
-  service worker, such as the id of the user who sent a message so it can draw
-  their avatar. It is stored with the content and returned by
+* A notification can carry `metadata` for the app's own service worker, such
+  as the id of the user who sent a message so it can draw their avatar: an
+  ICRC-3 map of names to `Value`s, so typed values and binary data need no
+  encoding of the app's own. It is stored with the content and returned by
   `_internet_identity_notification_content` in the new `metadata` field of
   `Content`, so only the recipient reads it, and Internet Identity never shows
-  it. It counts toward `notification_capacity_mb` like the title, body and url.
+  it. It counts toward `notification_capacity_mb` with every name and value it
+  holds, and one nesting deeper than `METADATA_DEPTH_LIMIT` is refused like a
+  notification over the ceiling.
   Content stored by an earlier version reads back without metadata.
 * An app's own service worker can now read a notification's content and
   report it received and opened, as the recipient. `@icp-sdk/auth` calls these

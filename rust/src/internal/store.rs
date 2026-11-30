@@ -4,9 +4,9 @@ use super::ids;
 use super::keys::{self, EntryKey};
 use crate::types::{
     Bucket, Content, Counts, Funnel, Misconfigured, MisconfiguredSince, Notification,
-    NotificationId,
+    NotificationId, Value, METADATA_DEPTH_LIMIT,
 };
-use candid::Principal;
+use candid::{Decode, Encode, Principal};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::storable::{Bound, Storable};
 use ic_stable_structures::{BTreeMap, DefaultMemoryImpl};
@@ -195,9 +195,6 @@ pub struct StoredContent(pub Content);
 /// url an app may send, and reads back as the empty string it wrote.
 const NO_URL: u32 = u32::MAX;
 
-/// Stands in for metadata the app did not give, where a dismissal follows it.
-const NO_METADATA: u32 = u32::MAX;
-
 /// A length and then that many bytes.
 fn push_field(bytes: &mut Vec<u8>, field: &[u8]) {
     bytes.extend_from_slice(&(field.len() as u32).to_be_bytes());
@@ -233,25 +230,20 @@ impl Storable for StoredContent {
             metadata,
             dismissed,
         } = &self.0;
-        let mut bytes = Vec::with_capacity(
-            16 + title.len()
-                + body.len()
-                + url.as_ref().map_or(0, String::len)
-                + metadata.as_ref().map_or(0, String::len),
-        );
+        let mut bytes =
+            Vec::with_capacity(13 + title.len() + body.len() + url.as_ref().map_or(0, String::len));
         push_field(&mut bytes, title.as_bytes());
         push_field(&mut bytes, body.as_bytes());
         match url {
             Some(url) => push_field(&mut bytes, url.as_bytes()),
             None => bytes.extend_from_slice(&NO_URL.to_be_bytes()),
         }
-        // After the url, and only when there is some or a dismissal follows: a
-        // row written before content carried metadata ends at the url, and
-        // reads back without any.
-        match metadata {
-            Some(metadata) => push_field(&mut bytes, metadata.as_bytes()),
-            None if *dismissed => bytes.extend_from_slice(&NO_METADATA.to_be_bytes()),
-            None => {}
+        // After the url, candid-encoded, and only when there is some or a
+        // dismissal follows: a row written before content carried metadata
+        // ends at the url, and reads back without any.
+        if metadata.is_some() || *dismissed {
+            let encoded = Encode!(metadata).expect("metadata encodes");
+            push_field(&mut bytes, &encoded);
         }
         // Last, and only when set: a row written before a dismissal kept its
         // content reads back as not dismissed.
@@ -276,8 +268,11 @@ impl Storable for StoredContent {
         let metadata = if rest.is_empty() {
             None
         } else {
-            let metadata_len = take_len(&mut rest);
-            (metadata_len != NO_METADATA).then(|| take_text(&mut rest, metadata_len))
+            let metadata_len = take_len(&mut rest) as usize;
+            let (encoded, after) = rest.split_at(metadata_len);
+            rest = after;
+            Decode!(encoded, Option<Vec<(String, Value)>>)
+                .expect("metadata this library encoded decodes")
         };
         let dismissed = rest.first() == Some(&1);
         StoredContent(Content {
@@ -486,7 +481,8 @@ impl Store {
     }
 
     /// Adds a notification, or replaces the one its key already names.
-    /// `None` when the capacity ceiling refused it.
+    /// `None` when the capacity ceiling refused it, or its metadata nests
+    /// deeper than [`METADATA_DEPTH_LIMIT`].
     pub fn add(
         &mut self,
         recipient: Principal,
@@ -495,6 +491,12 @@ impl Store {
         capacity_bytes: u64,
         now: u64,
     ) -> Option<NotificationId> {
+        if let Some(metadata) = &notification.metadata {
+            if !fits_depth(metadata, METADATA_DEPTH_LIMIT) {
+                return None;
+            }
+        }
+
         self.sweep(now);
 
         let funnel = self.funnel_of(&notification);
@@ -1174,8 +1176,53 @@ fn size_of_content(content: &Content) -> u64 {
     (content.title.len()
         + content.body.len()
         + content.url.as_ref().map_or(0, String::len)
-        + content.metadata.as_ref().map_or(0, String::len)
+        + content.metadata.as_deref().map_or(0, size_of_map)
         + 64) as u64
+}
+
+/// The bytes a map's names and values hold, all the way down.
+fn size_of_map(entries: &[(String, Value)]) -> usize {
+    entries
+        .iter()
+        .map(|(name, value)| name.len() + size_of_value(value))
+        .sum()
+}
+
+fn size_of_value(value: &Value) -> usize {
+    use Value::*;
+
+    match value {
+        Blob(bytes) => bytes.len(),
+        Text(text) => text.len(),
+        Nat(nat) => nat.0.to_bytes_le().len(),
+        Int(int) => int.0.to_signed_bytes_le().len(),
+        Array(values) => values.iter().map(size_of_value).sum(),
+        Map(entries) => size_of_map(entries),
+    }
+}
+
+/// Whether every value in a map nests no deeper than `levels`. Stops at the
+/// limit rather than measuring the whole depth, so a value of any depth is
+/// refused without recursing through it.
+fn fits_depth(entries: &[(String, Value)], levels: usize) -> bool {
+    entries
+        .iter()
+        .all(|(_, value)| value_fits_depth(value, levels))
+}
+
+fn value_fits_depth(value: &Value, levels: usize) -> bool {
+    use Value::*;
+
+    if levels == 0 {
+        return false;
+    }
+    match value {
+        Blob(_) | Text(_) | Nat(_) | Int(_) => true,
+        Array(values) => values
+            .iter()
+            .all(|value| value_fits_depth(value, levels - 1)),
+        Map(entries) => fits_depth(entries, levels - 1),
+    }
 }
 
 #[cfg(test)]
@@ -1363,9 +1410,26 @@ mod tests {
             title: "New message".into(),
             body: "See you at six".into(),
             url: Some("/chats/7".into()),
-            metadata: Some("{\"from\":\"alice\"}".into()),
+            metadata: Some(every_kind_of_value()),
             dismissed: false,
         });
+    }
+
+    /// One of each ICRC-3 value, nested.
+    fn every_kind_of_value() -> Vec<(String, Value)> {
+        vec![
+            ("from".into(), Value::Text("alice".into())),
+            ("avatar".into(), Value::Blob(vec![0, 1, 255])),
+            ("unread".into(), Value::Nat(candid::Nat::from(12_u32))),
+            ("offset".into(), Value::Int(candid::Int::from(-3))),
+            (
+                "thread".into(),
+                Value::Array(vec![Value::Map(vec![(
+                    "id".into(),
+                    Value::Text("7".into()),
+                )])]),
+            ),
+        ]
     }
 
     #[test]
@@ -1374,7 +1438,7 @@ mod tests {
             title: "New message".into(),
             body: "See you at six".into(),
             url: None,
-            metadata: Some("alice".into()),
+            metadata: Some(vec![("from".into(), Value::Text("alice".into()))]),
             dismissed: false,
         });
     }
@@ -1392,10 +1456,10 @@ mod tests {
         };
 
         assert_eq!(
-            StoredContent::from_bytes(content(Some(String::new())).to_bytes())
+            StoredContent::from_bytes(content(Some(Vec::new())).to_bytes())
                 .0
                 .metadata,
-            Some(String::new())
+            Some(Vec::new())
         );
         assert_eq!(
             StoredContent::from_bytes(content(None).to_bytes())
@@ -1742,8 +1806,15 @@ mod tests {
         // Room for the notification on its own, and not for its metadata too.
         let tiny = 100;
 
+        // Sixty-four bytes, most of them nested two levels down.
         let heavy = Notification {
-            metadata: Some("m".repeat(64)),
+            metadata: Some(vec![(
+                "m".into(),
+                Value::Array(vec![Value::Map(vec![(
+                    "n".into(),
+                    Value::Text("m".repeat(62)),
+                )])]),
+            )]),
             ..note("x", Some("x"), None)
         };
         assert!(store.add(alice(), heavy, HOUR, tiny, 0).is_none());
@@ -1755,6 +1826,35 @@ mod tests {
             1 + 4 + 64,
             "title, body and the fixed cost"
         );
+    }
+
+    #[test]
+    fn metadata_costs_every_name_and_value_it_holds() {
+        // from + alice, avatar + three bytes, unread + one byte, offset + one
+        // byte, thread + id + 7.
+        assert_eq!(size_of_map(&every_kind_of_value()), 9 + 9 + 7 + 7 + 9);
+    }
+
+    #[test]
+    fn metadata_nesting_to_the_limit_is_kept_and_deeper_is_refused() {
+        let nested = |levels: usize| {
+            let mut value = Value::Text("leaf".into());
+            for _ in 1..levels {
+                value = Value::Array(vec![value]);
+            }
+            Notification {
+                metadata: Some(vec![("deep".into(), value)]),
+                ..note("x", Some("x"), None)
+            }
+        };
+        let mut store = store();
+
+        assert!(store
+            .add(alice(), nested(METADATA_DEPTH_LIMIT), HOUR, ROOMY, 0)
+            .is_some());
+        assert!(store
+            .add(alice(), nested(METADATA_DEPTH_LIMIT + 1), HOUR, ROOMY, 0)
+            .is_none());
     }
 
     #[test]
@@ -2087,7 +2187,7 @@ mod tests {
             title: "New message".into(),
             body: "See you at six".into(),
             url: Some("/chats/7".into()),
-            metadata: Some("alice".into()),
+            metadata: Some(vec![("from".into(), Value::Text("alice".into()))]),
             dismissed: true,
         });
     }

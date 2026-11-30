@@ -12,7 +12,7 @@ type Content = record {
   // The [`Notification::metadata`] the app sent, for its own service
   // worker. Readable only by the recipient, and never shown by Internet
   // Identity.
-  metadata : opt text;
+  metadata : opt vec record { text; Value };
   body : text;
   // The app dismissed it after Internet Identity accepted it, so a device
   // woken for it leaves it alone rather than showing it. Only the recipient
@@ -68,6 +68,26 @@ type Misconfigured = variant {
   NotAuthorizedSender;
 };
 type MisconfiguredSince = record { why : Misconfigured; since : nat64 };
+// A metadata value, as ICRC-3 defines one.
+type Value = variant {
+  Int : int;
+  Map : Vec;
+  Nat : nat;
+  Blob : blob;
+  Text : text;
+  Array : vec Value;
+};
+type Vec = vec record {
+  text;
+  variant {
+    Int : int;
+    Map : Vec;
+    Nat : nat;
+    Blob : blob;
+    Text : text;
+    Array : vec Value;
+  };
+};
 service : () -> {
   _internet_identity_notification_content : (nat64) -> (opt Content) query;
   _internet_identity_notification_opened : (nat64) -> ();

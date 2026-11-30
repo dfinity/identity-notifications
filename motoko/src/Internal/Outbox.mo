@@ -94,7 +94,9 @@ module {
 
   public func soonestExpiry(a : Entry, b : Entry) : Order.Order = Int.compare(a.expiresAt, b.expiresAt);
 
-  /// Adds a notification, or replaces the one its key already names.
+  /// Adds a notification, or replaces the one its key already names. `null`
+  /// when the capacity ceiling refused it, or its metadata nests deeper than
+  /// `METADATA_DEPTH_LIMIT`.
   public func add(
     self : State,
     recipient : Principal,
@@ -103,6 +105,11 @@ module {
     capacityBytes : Nat,
     now : Time.Time
   ) : ?Nat64 {
+    switch (notification.metadata) {
+      case (?metadata) if (not fitsDepth(metadata, Types.METADATA_DEPTH_LIMIT)) return null;
+      case null {}
+    };
+
     ignore sweep(self, now);
 
     let id = switch (notification.key) {
@@ -463,8 +470,75 @@ module {
   func sizeOf(content : Types.Content) : Nat = bytesOf(content.title) + bytesOf(content.body) + (
     switch (content.url) { case (?u) bytesOf(u); case null 0 }
   ) + (
-    switch (content.metadata) { case (?m) bytesOf(m); case null 0 }
+    switch (content.metadata) { case (?m) sizeOfMap(m); case null 0 }
   ) + 64;
+
+  /// The bytes a map's names and values hold, all the way down.
+  func sizeOfMap(entries : [(Text, Types.Value)]) : Nat {
+    var total = 0;
+    for ((name, value) in entries.values()) total += bytesOf(name) + sizeOfValue(value);
+    total
+  };
+
+  func sizeOfValue(value : Types.Value) : Nat = switch value {
+    case (#Blob(bytes)) bytes.size();
+    case (#Text(text)) bytesOf(text);
+    case (#Nat(nat)) natBytes(nat);
+    case (#Int(int)) intBytes(int);
+    case (#Array(values)) {
+      var total = 0;
+      for (item in values.values()) total += sizeOfValue(item);
+      total
+    };
+    case (#Map(entries)) sizeOfMap(entries)
+  };
+
+  /// The bytes of a `Nat` in little-endian, at least one, as Rust counts it.
+  func natBytes(nat : Nat) : Nat {
+    var count = 1;
+    var rest = nat / 256;
+    while (rest > 0) {
+      count += 1;
+      rest /= 256
+    };
+    count
+  };
+
+  /// The bytes of an `Int` in two's complement, at least one, as Rust counts
+  /// it.
+  func intBytes(int : Int) : Nat {
+    var count = 1;
+    var bound : Int = 128;
+    while (int >= bound or int < -bound) {
+      count += 1;
+      bound *= 256
+    };
+    count
+  };
+
+  /// Whether every value in a map nests no deeper than `levels`. Stops at the
+  /// limit rather than measuring the whole depth, so a value of any depth is
+  /// refused without recursing through it.
+  func fitsDepth(entries : [(Text, Types.Value)], levels : Nat) : Bool {
+    for ((_, value) in entries.values()) {
+      if (not valueFitsDepth(value, levels)) return false
+    };
+    true
+  };
+
+  func valueFitsDepth(value : Types.Value, levels : Nat) : Bool {
+    if (levels == 0) return false;
+    switch value {
+      case (#Blob(_) or #Text(_) or #Nat(_) or #Int(_)) true;
+      case (#Array(values)) {
+        for (item in values.values()) {
+          if (not valueFitsDepth(item, levels - 1)) return false
+        };
+        true
+      };
+      case (#Map(entries)) fitsDepth(entries, levels - 1)
+    }
+  };
 
   func bytesOf(text : Text) : Nat = text.encodeUtf8().size()
 }

@@ -52,10 +52,32 @@ pub struct Notification {
     /// one-notification funnels.
     pub funnel: Option<String>,
     /// App-defined data for the app's own service worker, such as the id of
-    /// the user who sent a message so it can draw their avatar. Readable only
-    /// by the recipient, and never shown by Internet Identity.
-    pub metadata: Option<String>,
+    /// the user who sent a message so it can draw their avatar: an ICRC-3 map
+    /// of names to [`Value`]s. Readable only by the recipient, and never shown
+    /// by Internet Identity. It counts toward the capacity ceiling with every
+    /// name and value it holds, and one nesting deeper than
+    /// [`METADATA_DEPTH_LIMIT`] is refused like one over the ceiling.
+    pub metadata: Option<Vec<(String, Value)>>,
 }
+
+/// A metadata value, as ICRC-3 defines one.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Blob(Vec<u8>),
+    Text(String),
+    Nat(candid::Nat),
+    Int(candid::Int),
+    Array(Vec<Value>),
+    Map(Vec<(String, Value)>),
+}
+
+/// How deep [`Notification::metadata`] may nest: a value in the map is one
+/// level, and each `Array` or `Map` it holds adds one. Eight levels hold more
+/// structure than a service worker's data for one notification needs, and keep
+/// the recursion that measures, stores and reads a value back shallow, so no
+/// metadata an app passes can exhaust the stack of the call that sends it or of
+/// the pull that reads it.
+pub const METADATA_DEPTH_LIMIT: usize = 8;
 
 /// What a channel pulls back. The rest of a [`Notification`] never leaves this
 /// canister.
@@ -67,7 +89,7 @@ pub struct Content {
     /// The [`Notification::metadata`] the app sent, for its own service
     /// worker. Readable only by the recipient, and never shown by Internet
     /// Identity.
-    pub metadata: Option<String>,
+    pub metadata: Option<Vec<(String, Value)>>,
     /// The app dismissed it after Internet Identity accepted it, so a device
     /// woken for it leaves it alone rather than showing it. Only the recipient
     /// reads a dismissed notification; Internet Identity finds none.

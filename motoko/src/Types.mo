@@ -33,9 +33,29 @@ module {
     funnel : ?Text;
     /// App-defined data for the app's own service worker, such as the id of
     /// the user who sent a message so it can draw their avatar. Readable only
-    /// by the recipient, and never shown by Internet Identity.
-    metadata : ?Text
+    /// by the recipient, and never shown by Internet Identity. An ICRC-3 map of
+    /// names to `Value`s, which counts toward the capacity ceiling with every
+    /// name and value it holds; one nesting deeper than `METADATA_DEPTH_LIMIT`
+    /// is refused like one over the ceiling.
+    metadata : ?[(Text, Value)]
   };
+
+  /// A metadata value, as ICRC-3 defines one.
+  public type Value = {
+    #Blob : Blob;
+    #Text : Text;
+    #Nat : Nat;
+    #Int : Int;
+    #Array : [Value];
+    #Map : [(Text, Value)]
+  };
+
+  /// How deep a notification's `metadata` may nest: a value in the map is one
+  /// level, and each `#Array` or `#Map` it holds adds one. Eight levels hold
+  /// more structure than a service worker's data for one notification needs,
+  /// and keep the recursion that measures a value shallow, so no metadata an
+  /// app passes can exhaust the stack of the call that sends it.
+  public let METADATA_DEPTH_LIMIT : Nat = 8;
 
   /// What a channel pulls back. The rest of a `Notification` never leaves this
   /// canister.
@@ -46,7 +66,7 @@ module {
     /// The `metadata` of the `Notification` the app sent, for its own service
     /// worker. Readable only by the recipient, and never shown by Internet
     /// Identity.
-    metadata : ?Text;
+    metadata : ?[(Text, Value)];
     /// The app dismissed it after Internet Identity accepted it, so a device
     /// woken for it leaves it alone rather than showing it. Only the recipient
     /// reads a dismissed notification; Internet Identity finds none.

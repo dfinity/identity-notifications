@@ -3,6 +3,7 @@ import Map "mo:core/Map";
 import Nat64 "mo:core/Nat64";
 import Outbox "../src/Internal/Outbox";
 import Principal "mo:core/Principal";
+import Types "../src/Types";
 
 let alice = Principal.fromText("un4fu-tqaaa-aaaab-qadjq-cai");
 let bob = Principal.fromText("ryjl3-tyaaa-aaaaa-aaaba-cai");
@@ -21,7 +22,7 @@ func note(title : Text, key : ?Text, urgency : ?{ #veryLow; #low; #normal; #high
   urgency : ?{ #veryLow; #low; #normal; #high };
   expiresAt : ?Int;
   funnel : ?Text;
-  metadata : ?Text
+  metadata : ?[(Text, Types.Value)]
 } = {
   title;
   body = "b";
@@ -46,15 +47,33 @@ do {
   }
 };
 
+/// One of each ICRC-3 value, nested.
+let everyKindOfValue : [(Text, Types.Value)] = [
+  ("from", #Text "alice"),
+  ("avatar", #Blob "\00\01\FF"),
+  ("unread", #Nat 12),
+  ("offset", #Int(-3)),
+  ("thread", #Array([#Map([("id", #Text "7")])]))
+];
+
 // Metadata is kept with the content, for the recipient's service worker.
 do {
   let o = Outbox.empty();
-  let added = o.add(alice, { note("x", ?"k", null) with metadata = ?"alice" }, HOUR, 1_000_000, 0);
+  let added = o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, HOUR, 1_000_000, 0);
 
   switch (o.contentOf(id(added))) {
-    case (?content) assert content.metadata == ?"alice";
+    case (?content) assert content.metadata == ?everyKindOfValue;
     case null assert false
   }
+};
+
+// Metadata costs every name and value it holds: from + alice, avatar + three
+// bytes, unread + one byte, offset + one byte, thread + id + 7.
+do {
+  let o = Outbox.empty();
+  ignore o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, HOUR, 1_000_000, 0);
+
+  assert o.bytes == 1 + 1 + 64 + 9 + 9 + 7 + 7 + 9
 };
 
 // Metadata counts toward the ceiling like the title and body do.
@@ -62,12 +81,30 @@ do {
   let o = Outbox.empty();
   // Room for the notification on its own, and not for its metadata too.
   let tiny = 100;
+  // Sixty-four bytes, most of them nested two levels down.
   let heavy = {
-    note("x", ?"x", null) with metadata = ?"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+    note("x", ?"x", null) with metadata = ?[("m", #Array([#Map([("n", #Text "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm")])]))]
   };
 
   assert o.add(alice, heavy, HOUR, tiny, 0) == null;
   assert o.add(alice, note("x", ?"x", null), HOUR, tiny, 0) != null
+};
+
+// Metadata nesting to the limit is kept, and deeper is refused.
+do {
+  func nested(levels : Nat) : Types.Notification {
+    var value : Types.Value = #Text "leaf";
+    var level = 1;
+    while (level < levels) {
+      value := #Array([value]);
+      level += 1
+    };
+    { note("x", ?"x", null) with metadata = ?[("deep", value)] }
+  };
+  let o = Outbox.empty();
+
+  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT), HOUR, 1_000_000, 0) != null;
+  assert o.add(alice, nested(Types.METADATA_DEPTH_LIMIT + 1), HOUR, 1_000_000, 0) == null
 };
 
 // Text that is not ASCII counts its UTF-8 bytes toward the ceiling, not its
@@ -77,7 +114,7 @@ do {
   let tiny = 100;
   let emoji = "🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝";
 
-  assert o.add(alice, { note("x", ?"m", null) with metadata = ?emoji }, HOUR, tiny, 0) == null;
+  assert o.add(alice, { note("x", ?"m", null) with metadata = ?[("e", #Text emoji)] }, HOUR, tiny, 0) == null;
   assert o.add(alice, note(emoji, ?"t", null), HOUR, tiny, 0) == null;
   assert o.add(alice, { note("x", ?"b", null) with body = emoji }, HOUR, tiny, 0) == null;
   assert o.add(alice, { note("x", ?"u", null) with url = ?emoji }, HOUR, tiny, 0) == null;
