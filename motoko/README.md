@@ -11,10 +11,12 @@ Requires moc 2.0.0 or later.
 
 ```motoko
 import Notifications "mo:identity-notifications";
+import NotificationState "mo:identity-notifications/State";
 import Principal "mo:core/Principal";
 
 actor {
-  include Notifications<system>();
+  let notificationState : NotificationState.State;
+  include Notifications<system>(notificationState);
 
   public shared ({ caller }) func sendMessage(to : Principal, text : Text) : async () {
     // ... store the message ...
@@ -90,12 +92,22 @@ outbox until it does or they expire.
 Set both once. Changing either changes every user's principal, and
 notifications still queued then are dropped.
 
+The app owns the library's state: `notificationState` is a stable field, and
+the migration that introduces it gives it its initial value with
+`NotificationState.initState()`. An app without an enhanced-migration chain
+initialises it where it declares it, as `demo/chat` does.
+
 ## Upgrades
 
-Nothing to do. The library's state is stable — the outbox, the content a
-channel may still pull, the hourly metrics and the learned batch limit — and
-the mixin arms its own flush again on the way back up, since no Motoko timer
-survives an upgrade.
+The state the app declares is stable: the outbox, the content a channel may
+still pull, the hourly metrics and the learned batch limit. The mixin keeps
+none of its own, and arms its own flush again on the way back up, since no
+Motoko timer survives an upgrade.
+
+A release that changes `NotificationState.State` compatibly needs nothing from
+the app. One that changes it incompatibly ships a frozen migration module in
+this package, with the old and new types inline, and says which; the app calls
+its `migrate` from one file of its own migration chain.
 
 ## Development
 

@@ -1,7 +1,6 @@
 import List "mo:core/List";
 import Map "mo:core/Map";
 import Nat64 "mo:core/Nat64";
-import Ids "../src/Internal/Ids";
 import Outbox "../src/Internal/Outbox";
 import Principal "mo:core/Principal";
 
@@ -83,42 +82,6 @@ do {
   assert o.add(alice, { note("x", ?"b", null) with body = emoji }, HOUR, tiny, 0) == null;
   assert o.add(alice, { note("x", ?"u", null) with url = ?emoji }, HOUR, tiny, 0) == null;
   assert o.add(alice, note("x", ?"x", null), HOUR, tiny, 0) != null
-};
-
-// Content an earlier version counted in characters is replaced without the
-// count going below nothing.
-do {
-  let before = Outbox.emptyBefore();
-  before.content.add(Nat64.compare, Ids.keyed(alice, "k"), { title = "🍝"; body = "b"; url = null });
-  before.bytes := 66;
-
-  let o = Outbox.fromBefore(before);
-  assert o.add(alice, note("x", ?"k", null), HOUR, 1_000_000, 0) != null;
-  assert o.bytes == 66
-};
-
-// An outbox an earlier version kept carries over whole, its content without
-// metadata and not dismissed, and the earlier one is left without content.
-do {
-  let before = Outbox.emptyBefore();
-  before.content.add(Nat64.compare, 7 : Nat64, { title = "t"; body = "b"; url = ?"u" });
-  before.bytes := 66;
-  before.counter := 3;
-
-  let o = Outbox.fromBefore(before);
-
-  switch (o.contentOf(7)) {
-    case (?content) assert content == {
-      title = "t";
-      body = "b";
-      url = ?"u";
-      metadata = null;
-      dismissed = false
-    };
-    case null assert false
-  };
-  assert o.bytes == 66 and o.counter == 3;
-  assert before.content.size() == 0
 };
 
 // Urgency decides the lane, so a high-urgency notification leads a batch.

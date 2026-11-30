@@ -9,13 +9,16 @@ import Flush "Internal/Flush";
 import II "Internal/II";
 import Metrics "Internal/Metrics";
 import Outbox "Internal/Outbox";
+import State "State";
 import Types "Types";
 
 /// Notify Internet Identity users from a Motoko canister.
 ///
 /// ```motoko
 /// actor {
-///   include Notifications<system>();
+///   // Initialised by the app's migration chain with `NotificationState.initState()`.
+///   let notificationState : NotificationState.State;
+///   include Notifications<system>(notificationState);
 ///
 ///   public shared ({ caller }) func sendMessage(to : Principal, text : Text) : async () {
 ///     notifications.send(to, {
@@ -30,7 +33,10 @@ import Types "Types";
 /// Configured by environment variables: `notification_sender`,
 /// `notification_origin`, and optionally `notification_derivation_origin` and
 /// `notification_capacity_mb`.
-mixin<system>() {
+///
+/// The app owns the library's stable state, `state`, and its migrations; every
+/// binding here is transient.
+mixin<system>(state : State.State) {
 
   // Transient, so an upgraded canister takes the values this version carries.
   // Stable ones would keep whatever the version that installed it stored.
@@ -38,10 +44,6 @@ mixin<system>() {
   /// How long sends accumulate before one call carries them. Urgency decides
   /// which lane drains first, not call timing, so everything waits for it.
   transient let COALESCE : Nat = 2_000_000_000;
-
-  /// What Internet Identity accepts in one call, until `TooManyNotifications`
-  /// says otherwise.
-  transient let BATCH_GUESS : Nat = 1_000;
 
   /// Internet Identity's own default, mirrored so the outbox orders and
   /// expires notifications by the window they actually have.
@@ -54,17 +56,6 @@ mixin<system>() {
     raw_rand : () -> async Blob
   };
 
-  /// The outbox as versions before metadata kept it, under the name they kept
-  /// it by: a stable variable keeps its type across an upgrade. Emptied into
-  /// `store` once, on the upgrade that declares `store`, and empty from then on.
-  let outbox = Outbox.emptyBefore();
-  /// What is waiting to be sent, and what a channel may still pull.
-  let store = Outbox.fromBefore(outbox);
-  let pipeline = Metrics.empty();
-
-  var batchLimit : Nat = BATCH_GUESS;
-  var misconfigured : ?{ why : Types.Misconfigured; since : Time.Time } = null;
-  var seeded : Bool = false;
   /// The wake-up that is set, and when it fires, so a nearer one can take its
   /// place. Transient because a timer does not survive an upgrade: a canister
   /// that came back believing one was armed would never arm another.
@@ -83,7 +74,7 @@ mixin<system>() {
       let now = Time.now();
       let hour = Metrics.hourOf(now);
       switch (notification.funnel) {
-        case (?name) pipeline.openFunnel(name);
+        case (?name) state.pipeline.openFunnel(name);
         case null {}
       };
       countAsk(hour, notification.funnel, #queued);
@@ -99,7 +90,7 @@ mixin<system>() {
             countAsk(hour, notification.funnel, #dropped);
             return
           };
-          let added = store.add(
+          let added = state.outbox.add(
             recipient,
             notification,
             now + II_DEFAULT_RETENTION,
@@ -127,28 +118,28 @@ mixin<system>() {
     /// readable, marked `dismissed`, until it expires, so a device woken for
     /// it leaves it alone instead of showing a stand-in.
     public func dismiss(recipient : Principal, key : Text) {
-      store.dismiss(recipient, key)
+      state.outbox.dismiss(recipient, key)
     };
 
     public func metrics() : Types.Metrics = {
-      hours = pipeline.snapshot();
-      funnels = pipeline.funnels();
-      backlog = store.backlog();
-      misconfigured
+      hours = state.pipeline.snapshot();
+      funnels = state.pipeline.funnels();
+      backlog = state.outbox.backlog();
+      misconfigured = state.misconfigured
     };
 
     /// Drops a funnel's row. What it counted goes with it, and notifications
     /// still carrying it are counted in their hour alone.
     public func forgetFunnel(name : Text) {
-      pipeline.forgetFunnel(name)
+      state.pipeline.forgetFunnel(name)
     }
   };
 
   /// A step of a notification that has no entry yet: the ask itself.
   func countAsk(hour : Time.Time, funnel : ?Text, event : Metrics.Event) {
-    pipeline.record(hour, event, 1);
+    state.pipeline.record(hour, event, 1);
     switch funnel {
-      case (?name) pipeline.recordFunnel(name, event, 1);
+      case (?name) state.pipeline.recordFunnel(name, event, 1);
       case null {}
     }
   };
@@ -159,7 +150,7 @@ mixin<system>() {
     id : Nat64
   ) : async ?Types.Content {
     if (not isReaderOf(id, caller)) return null;
-    let ?content = store.contentOf(id) else return null;
+    let ?content = state.outbox.contentOf(id) else return null;
     // Internet Identity shows what it pulls, so a dismissed notification is
     // answered only to the recipient's own service worker, which leaves it alone.
     if (content.dismissed and not isRecipientOf(id, caller)) return null;
@@ -170,10 +161,10 @@ mixin<system>() {
   /// devices may still pull it.
   public shared ({ caller }) func _internet_identity_notification_received(id : Nat64) : async () {
     if (not isReaderOf(id, caller)) return;
-    if (not store.holds(id)) return;
-    if (not store.markReceived(id)) return;
-    switch (store.entryOf(id)) {
-      case (?entry) Flush.count(pipeline, entry, #received);
+    if (not state.outbox.holds(id)) return;
+    if (not state.outbox.markReceived(id)) return;
+    switch (state.outbox.entryOf(id)) {
+      case (?entry) Flush.count(state.pipeline, entry, #received);
       case null {}
     }
   };
@@ -181,9 +172,9 @@ mixin<system>() {
   /// Somebody acted on the notification a channel showed them.
   public shared ({ caller }) func _internet_identity_notification_opened(id : Nat64) : async () {
     if (not isReaderOf(id, caller)) return;
-    if (not store.markOpened(id)) return;
-    switch (store.entryOf(id)) {
-      case (?entry) Flush.count(pipeline, entry, #opened);
+    if (not state.outbox.markOpened(id)) return;
+    switch (state.outbox.entryOf(id)) {
+      case (?entry) Flush.count(state.pipeline, entry, #opened);
       case null {}
     }
   };
@@ -196,7 +187,7 @@ mixin<system>() {
   /// is derived from the recipient and a key, so whoever knows both can name
   /// another account's notification.
   func isReaderOf(id : Nat64, caller : Principal) : Bool {
-    let ?entry = store.entryOf(id) else return false;
+    let ?entry = state.outbox.entryOf(id) else return false;
     let signedAccount = switch (senderInfo()) {
       case (?info) ?info.account;
       case null null
@@ -205,7 +196,7 @@ mixin<system>() {
   };
 
   func isRecipientOf(id : Nat64, caller : Principal) : Bool {
-    let ?entry = store.entryOf(id) else return false;
+    let ?entry = state.outbox.entryOf(id) else return false;
     CallerInfo.isRecipient(entry.recipient, caller)
   };
 
@@ -229,11 +220,11 @@ mixin<system>() {
   };
 
   func note(why : Types.Misconfigured) {
-    switch misconfigured {
+    switch state.misconfigured {
       case (?current) if (current.why == why) return;
       case null {}
     };
-    misconfigured := ?{ why; since = Time.now() }
+    state.misconfigured := ?{ why; since = Time.now() }
   };
 
   /// Sets the wake-up for when the outbox next has something to do: the
@@ -243,7 +234,7 @@ mixin<system>() {
   /// a nearer one.
   func arm<system>() {
     if (flushing) return;
-    let ?due = store.nextDue() else return;
+    let ?due = state.outbox.nextDue() else return;
 
     let now = Time.now();
     let soonest = now + COALESCE;
@@ -275,23 +266,23 @@ mixin<system>() {
     };
     let ?signer = sender(config) else { note(#sender); return };
 
-    if (not seeded) {
-      seeded := true;
+    if (not state.seeded) {
+      state.seeded := true;
       try {
-        store.seed(await randomness.raw_rand())
+        state.outbox.seed(await randomness.raw_rand())
       } catch (_) {}
     };
 
     let now = Time.now();
     // Internet Identity held them and no channel ever showed them, which is the
     // delivery pipeline's quietest loss.
-    for (entry in store.sweep(now).values()) {
-      Flush.count(pipeline, entry, #dropped)
+    for (entry in state.outbox.sweep(now).values()) {
+      Flush.count(state.pipeline, entry, #dropped)
     };
-    store.promote(now);
-    let (batch, expired) = store.sendable(store.take(batchLimit), now);
+    state.outbox.promote(now);
+    let (batch, expired) = state.outbox.sendable(state.outbox.take(state.batchLimit), now);
     for (entry in expired.values()) {
-      Flush.count(pipeline, entry, #dropped)
+      Flush.count(state.pipeline, entry, #dropped)
     };
 
     // Nothing is sendable yet: a parked entry still has its turn coming.
@@ -310,16 +301,16 @@ mixin<system>() {
     flushing := false;
 
     switch outcome {
-      case (#tooMany(limit)) batchLimit := limit;
+      case (#tooMany(limit)) state.batchLimit := limit;
       case (#notAuthorized) note(#notAuthorizedSender);
       case (#frontendNotListed) note(#notListedFrontend);
       // Internet Identity took a notification, so nothing is misconfigured any
       // more.
-      case (#answered(notAccepted)) if (Flush.hasAccepted(batch, notAccepted)) misconfigured := null;
+      case (#answered(notAccepted)) if (Flush.hasAccepted(batch, notAccepted)) state.misconfigured := null;
       case (#unreachable) {}
     };
 
-    Flush.apply(store, pipeline, batch, outcome, now);
+    Flush.apply(state.outbox, state.pipeline, batch, outcome, now);
     arm<system>()
   };
 

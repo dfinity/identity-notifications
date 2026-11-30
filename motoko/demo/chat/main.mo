@@ -4,13 +4,18 @@ import Principal "mo:core/Principal";
 import Text "mo:core/Text";
 import Time "mo:core/Time";
 import Notifications "../../src/lib";
+import NotificationState "../../src/State";
 import Types "../../src/Types";
 
 /// A chat app, to show what using the library looks like from the outside:
 /// one-to-one conversations and groups, and three calls into the library.
 actor {
 
-  include Notifications<system>();
+  // Without an enhanced-migration chain a stable field takes its initial
+  // value here. An app with a chain declares it type-only and initialises it
+  // there with `NotificationState.initState()`.
+  let notificationState = NotificationState.initState();
+  include Notifications<system>(notificationState);
 
   type Message = { from : Principal; text : Text; at : Time.Time };
 

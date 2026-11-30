@@ -3,7 +3,6 @@ import Int "mo:core/Int";
 import Iter "mo:core/Iter";
 import List "mo:core/List";
 import Map "mo:core/Map";
-import Nat "mo:core/Nat";
 import Nat64 "mo:core/Nat64";
 import Order "mo:core/Order";
 import Principal "mo:core/Principal";
@@ -86,68 +85,6 @@ module {
     var queued = 0
   };
 
-  /// Content as versions before metadata kept it.
-  public type ContentBefore = {
-    title : Text;
-    body : Text;
-    url : ?Text
-  };
-
-  /// `State` as versions before metadata kept it. A stable variable keeps its
-  /// type across an upgrade, so the mixin still declares one of these under
-  /// the name those versions gave it, and moves it into a `State` with
-  /// `fromBefore`.
-  public type StateBefore = {
-    ready : LaneQueue.State<Entry>;
-    parked : Schedule;
-    accepted : Schedule;
-    content : Map.Map<Nat64, ContentBefore>;
-    entries : Map.Map<Nat64, Entry>;
-    var counter : Nat64;
-    var idSeed : Nat64;
-    var bytes : Nat;
-    var queued : Nat
-  };
-
-  /// What a fresh install declares under the earlier name, so `fromBefore`
-  /// has an empty outbox to start `State` from.
-  public func emptyBefore() : StateBefore = {
-    ready = LaneQueue.empty<Entry>(LANES);
-    parked = Map.empty<(Time.Time, Nat64), Entry>();
-    accepted = Map.empty<(Time.Time, Nat64), Entry>();
-    content = Map.empty<Nat64, ContentBefore>();
-    entries = Map.empty<Nat64, Entry>();
-    var counter = 0;
-    var idSeed = 0;
-    var bytes = 0;
-    var queued = 0
-  };
-
-  /// The outbox an earlier version kept, each content without metadata and not
-  /// dismissed. The lanes, schedules and entries are taken over rather than
-  /// copied, and `before` is left without content, so nothing is held twice.
-  /// Metadata adds nothing to the size of content that has none, so `bytes`
-  /// carries over.
-  public func fromBefore(before : StateBefore) : State {
-    let content = Map.empty<Nat64, Types.Content>();
-    for ((id, old) in before.content.entries()) {
-      content.add(Nat64.compare, id, { old with metadata = null; dismissed = false })
-    };
-    before.content.clear();
-    {
-      ready = before.ready;
-      parked = before.parked;
-      accepted = before.accepted;
-      content;
-      entries = before.entries;
-      inFlight = Set.empty<Nat64>();
-      var counter = before.counter;
-      var idSeed = before.idSeed;
-      var bytes = before.bytes;
-      var queued = before.queued
-    }
-  };
-
   public func lane(urgency : ?Types.Urgency) : Nat = switch urgency {
     case (?#high) 0;
     case (null or ?#normal) 1;
@@ -188,7 +125,7 @@ module {
     // Replacing a notification frees what the old one held, so an app that
     // updates one key forever occupies one notification's worth of room.
     switch (self.content.get(Nat64.compare, id)) {
-      case (?old) free(self, sizeOf(old));
+      case (?old) self.bytes -= sizeOf(old);
       case null {}
     };
 
@@ -479,7 +416,7 @@ module {
   func release(self : State, id : Nat64) {
     switch (self.content.get(Nat64.compare, id)) {
       case (?content) {
-        free(self, sizeOf(content));
+        self.bytes -= sizeOf(content);
         self.content.remove(Nat64.compare, id)
       };
       case null {}
@@ -520,12 +457,6 @@ module {
   };
 
   func laneOnly(only : Nat) : [Nat] = Array.tabulate<Nat>(LANES, func(lane) = if (lane == only) 1 else 0);
-
-  /// Gives back the room some content held. Content an earlier version kept
-  /// was counted in characters, so it can hold less than its bytes say.
-  func free(self : State, size : Nat) {
-    self.bytes -= Nat.min(self.bytes, size)
-  };
 
   /// What content costs in the canister's memory, which holds its text as
   /// UTF-8.
