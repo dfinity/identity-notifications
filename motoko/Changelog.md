@@ -13,12 +13,11 @@
   Title, body, url and metadata were counted in characters, so text that is
   not ASCII, such as emoji, filled up to four times the memory the ceiling
   allowed.
-* A notification can carry `metadata` for the app's own service worker, such as
-  the id of the user who sent a message so it can draw their avatar: an ICRC-3
-  map of names to `Types.Value`s, so typed values and binary data need no
-  encoding of the app's own. Only the recipient reads it, and Internet Identity
-  never shows it. It counts toward `notification_capacity_mb` with every name
-  and value it holds.
+* A notification can carry `metadata`: data for the app's own service worker,
+  delivered with the content to the recipient's devices and never shown by
+  Internet Identity. It is an ICRC-3 map from text to `Types.Value`, so typed values
+  and binary data need no encoding of the app's own, and everything in it counts
+  toward `notification_capacity_mb`.
 * Breaking change: `Types.Notification` has a new field, `metadata`, and a
   Motoko record has no defaults, so every notification an app builds needs
   `metadata = null` where it sets none.

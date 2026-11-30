@@ -42,11 +42,11 @@ The `url` opens the conversation and the `key` names it, so the next message
 from that sender replaces the notification instead of stacking another beside
 it.
 
-`metadata` is for the app's own service worker: data Internet Identity never
-shows, such as the sender's id so the worker can draw their avatar. It is an
-ICRC-3 map of names to `Types.Value`s (blob, text, nat, int, array or map), counted
-toward the capacity ceiling with every name and value it holds. Only the
-recipient reads it back, with the content.
+`metadata` is data for the app's own service worker, delivered with the
+notification's content and never shown by Internet Identity: whatever the
+worker needs to render the notification its own way, such as an identifier to
+look up an image by. It is an ICRC-3 map from text to `Types.Value` (blob, text, nat,
+int, array or map). Everything in it counts toward the capacity ceiling.
 
 Two more calls complete the surface:
 

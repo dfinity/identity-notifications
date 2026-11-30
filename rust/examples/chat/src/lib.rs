@@ -18,8 +18,8 @@ type Memory = VirtualMemory<DefaultMemoryImpl>;
 /// This app's own memories. The library's are named where it is handed them,
 /// below.
 const CHATS_MEMORY: MemoryId = MemoryId::new(0);
-const READ_MEMORY: MemoryId = MemoryId::new(4);
-const READ_AT_MEMORY: MemoryId = MemoryId::new(6);
+const READ_MEMORY: MemoryId = MemoryId::new(1);
+const READ_AT_MEMORY: MemoryId = MemoryId::new(2);
 
 /// Someone whose page reported this conversation this recently is looking at
 /// it, so a new message there needs no notification; other conversations still
@@ -236,17 +236,17 @@ fn post_upgrade() {
     open_notifications();
 }
 
-/// Which memory each part of the library gets. Ids 1, 2, 3 and 5 are its; this
-/// app keeps out of them.
+/// Which memory each part of the library gets: ids 10 to 13, clear of this
+/// app's own.
 fn open_notifications() {
     MEMORIES.with_borrow(|manager| {
         notifications::init(
             manager,
             Memories {
-                entries: MemoryId::new(1),
-                content: MemoryId::new(2),
-                metrics: MemoryId::new(3),
-                state: MemoryId::new(5),
+                entries: MemoryId::new(10),
+                content: MemoryId::new(11),
+                metrics: MemoryId::new(12),
+                state: MemoryId::new(13),
             },
         )
     });

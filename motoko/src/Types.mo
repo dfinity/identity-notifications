@@ -31,11 +31,10 @@ module {
     /// forgotten, so a label per notification is an unbounded set of
     /// one-notification funnels.
     funnel : ?Text;
-    /// App-defined data for the app's own service worker, such as the id of
-    /// the user who sent a message so it can draw their avatar. Readable only
-    /// by the recipient, and never shown by Internet Identity. An ICRC-3 map of
-    /// names to `Value`s, which counts toward the capacity ceiling with every
-    /// name and value it holds.
+    /// Data for the app's own service worker, delivered with the content to the
+    /// recipient's devices and never shown by Internet Identity: whatever the
+    /// worker needs to render the notification its own way. An ICRC-3 map from
+    /// text to `Value`; everything in it counts toward the capacity ceiling.
     metadata : ?[(Text, Value)]
   };
 
@@ -56,8 +55,7 @@ module {
     body : Text;
     url : ?Text;
     /// The `metadata` of the `Notification` the app sent, for its own service
-    /// worker. Readable only by the recipient, and never shown by Internet
-    /// Identity.
+    /// worker. Never shown by Internet Identity.
     metadata : ?[(Text, Value)];
     /// The app dismissed it, so a device woken for it leaves it alone rather
     /// than showing it.

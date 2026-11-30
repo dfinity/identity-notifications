@@ -7,12 +7,11 @@
   0.1.x starts with an empty outbox and empty metrics: notifications still
   queued are dropped, nothing is migrated, and nothing traps. `misconfigured`
   and the learned batch limit start over on every upgrade.
-* A notification can carry `metadata` for the app's own service worker, such as
-  the id of the user who sent a message so it can draw their avatar: an ICRC-3
-  map of names to `Value`s, so typed values and binary data need no encoding of
-  the app's own. Only the recipient reads it, and Internet Identity never shows
-  it. It counts toward `notification_capacity_mb` with every name and value it
-  holds.
+* A notification can carry `metadata`: data for the app's own service worker,
+  delivered with the content to the recipient's devices and never shown by
+  Internet Identity. It is an ICRC-3 map from text to `Value`, so typed values
+  and binary data need no encoding of the app's own, and everything in it counts
+  toward `notification_capacity_mb`.
 * An app's own service worker can now read a notification's content and
   report it received and opened, as the recipient. `@icp-sdk/auth` calls these
   endpoints as the signed-in user, without Internet Identity's caller info,
