@@ -618,9 +618,15 @@ impl Store {
     }
 
     /// One more attempt, later in the notification's window. `false` when this
-    /// was that attempt and the notification is now dropped.
+    /// was that attempt and the notification is now dropped. One a channel
+    /// reported showing while its batch was out was delivered after all: it is
+    /// settled as accepted, and its content stays until it expires.
     pub fn park(&mut self, mut entry: Entry, now: u64) -> bool {
         if entry.retried {
+            if self.is_received(&entry) {
+                self.settle(&entry);
+                return true;
+            }
             self.unplace(entry.id);
             self.release(entry.id);
             return false;
@@ -972,6 +978,19 @@ impl Store {
             _ => entry.expires_at,
         };
         self.place(entry, slot.kind, at);
+    }
+
+    /// Whether a channel reported showing this notification, on the entry a
+    /// batch carried or on the live one a report made while the batch was out
+    /// updated.
+    fn is_received(&self, entry: &Entry) -> bool {
+        entry.received
+            || self.slot_of(entry.id).is_some_and(|slot| {
+                matches!(
+                    self.entries.get(&slot.key(entry.id)),
+                    Some(Row::Entry(live)) if live.received
+                )
+            })
     }
 
     fn slot_of(&self, id: NotificationId) -> Option<Slot> {
@@ -1525,6 +1544,27 @@ mod tests {
         store.defer(entry, HOUR + MINUTE);
 
         assert_eq!(store.next_due(), Some(HOUR));
+    }
+
+    #[test]
+    fn a_receipt_during_the_second_attempt_settles_it_rather_than_dropping_it() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10).pop().unwrap();
+        assert!(store.park(first, 0));
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10).pop().unwrap();
+
+        assert!(store.mark_received(id), "a channel shows it mid-call");
+        assert!(store.park(second, 30 * HOUR - 1), "delivered, not dropped");
+
+        assert!(store.holds(id), "kept for the devices still to pull it");
+        assert_eq!(store.backlog(), 0, "nothing left to send");
+        store.sweep(30 * HOUR);
+        assert!(!store.holds(id), "until it expires");
+        assert_eq!(store.hours()[0].counts.dropped, 0);
     }
 
     #[test]

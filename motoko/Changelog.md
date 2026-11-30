@@ -31,6 +31,9 @@
   keeps an urgent notification out.
 * A notification deferred past its expiry is cleaned up when it expires,
   rather than at the retry.
+* A notification a channel reports showing during its second attempt is
+  settled as accepted when that attempt fails, so its content stays until it
+  expires for the devices still to pull it, and it is not counted as dropped.
 * A pull's origin is compared in Internet Identity's spelling of the configured
   origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
 

@@ -317,4 +317,21 @@ do {
   o.defer(o.take(1)[0], 2 * HOUR);
 
   assert o.nextDue() == ?HOUR
+};
+
+// A receipt during the second attempt settles it rather than dropping it.
+do {
+  let o = Outbox.empty();
+  let notification = id(o.add(alice, note("x", ?"k", null), 30 * HOUR, 1_000_000, 0));
+  assert o.park(o.take(10)[0], 0);
+  o.promote(30 * HOUR - 1);
+  let second = o.take(10);
+
+  assert o.markReceived(notification);
+  assert o.park(second[0], 30 * HOUR - 1);
+
+  assert o.holds(notification);
+  assert o.backlog() == 0;
+  assert o.sweep(30 * HOUR).size() == 0;
+  assert not o.holds(notification)
 }

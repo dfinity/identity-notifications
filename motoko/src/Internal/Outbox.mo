@@ -181,9 +181,15 @@ module {
   };
 
   /// One more attempt, later in the notification's window. `false` when this
-  /// was that attempt and the notification is now dropped.
+  /// was that attempt and the notification is now dropped. One a channel
+  /// reported showing while its batch was out was delivered after all: it is
+  /// settled as accepted, and its content stays until it expires.
   public func park(self : State, entry : Entry, now : Time.Time) : Bool {
     if (entry.retried) {
+      if (entry.received) {
+        settle(self, entry);
+        return true
+      };
       forget(self, entry.id);
       return false
     };
