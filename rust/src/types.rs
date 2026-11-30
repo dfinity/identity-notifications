@@ -93,8 +93,7 @@ pub struct Content {
     #[n(3)]
     pub metadata: Option<Vec<(String, Value)>>,
     /// The app dismissed it, so a device woken for it leaves it alone rather
-    /// than showing it. Only the recipient reads a dismissed notification;
-    /// Internet Identity finds none.
+    /// than showing it.
     #[n(4)]
     pub dismissed: bool,
 }

@@ -156,11 +156,7 @@ mixin<system>(state : State.State) {
     id : Nat64
   ) : async ?Types.Content {
     if (not isReaderOf(id, caller)) return null;
-    let ?content = state.outbox.contentOf(id) else return null;
-    // Internet Identity shows what it pulls, so a dismissed notification is
-    // answered only to the recipient's own service worker, which leaves it alone.
-    if (content.dismissed and not isRecipientOf(id, caller)) return null;
-    ?content
+    state.outbox.contentOf(id)
   };
 
   /// Delivered. Content stays until it expires, because another of the user's
@@ -199,11 +195,6 @@ mixin<system>(state : State.State) {
       case null null
     };
     CallerInfo.mayRead(entry.recipient, caller, signedAccount)
-  };
-
-  func isRecipientOf(id : Nat64, caller : Principal) : Bool {
-    let ?entry = state.outbox.entryOf(id) else return false;
-    CallerInfo.isRecipient(entry.recipient, caller)
   };
 
   /// Internet Identity signed this call's caller info, and it names our own

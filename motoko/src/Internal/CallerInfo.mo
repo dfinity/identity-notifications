@@ -39,8 +39,6 @@ module {
   };
 
   /// The recipient calling as themselves, as an app's own service worker does.
-  /// Only this caller reads a dismissed notification: Internet Identity shows
-  /// what it pulls.
   public func isRecipient(recipient : Principal, caller : Principal) : Bool {
     caller == recipient and not caller.isAnonymous()
   };

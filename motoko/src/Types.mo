@@ -60,8 +60,7 @@ module {
     /// Identity.
     metadata : ?[(Text, Value)];
     /// The app dismissed it, so a device woken for it leaves it alone rather
-    /// than showing it. Only the recipient reads a dismissed notification;
-    /// Internet Identity finds none.
+    /// than showing it.
     dismissed : Bool
   };
 
