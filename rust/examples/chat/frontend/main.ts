@@ -2528,6 +2528,14 @@ const endDrag = (event: PointerEvent) => {
   const ended = drag;
   drag = undefined;
   if (!ended.isHorizontal) return;
+  // Taken over by the browser: its position says nothing, so the channels
+  // stay as they were before the drag.
+  if (event.type === "pointercancel") {
+    appEl.classList.remove("dragging");
+    appEl.style.removeProperty("--reveal");
+    setChannelsOpen(ended.from > 0);
+    return;
+  }
   isDragEnd = true;
   window.setTimeout(() => {
     isDragEnd = false;

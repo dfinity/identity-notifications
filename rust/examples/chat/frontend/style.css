@@ -1683,7 +1683,20 @@ time {
     transition:
       transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
       box-shadow 260ms;
-    touch-action: pan-y;
+  }
+
+  /* A horizontal swipe is the page's, wherever it starts. touch-action
+     counts only up to the nearest scroll container, and the message list,
+     the header and the composer are each one, so it is set on everything:
+     left to the browser, the swipe became its scroll, cancelled the page's
+     pointers, and ended in a fling the next tap only stopped. */
+  .chat,
+  .chat *,
+  .rail,
+  .rail *,
+  .channels,
+  .channels * {
+    touch-action: pan-y pinch-zoom;
   }
 
   /* Lifted over the panels it moved off, by a shadow to its left alone. */
