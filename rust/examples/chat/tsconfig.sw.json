@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "include": ["./frontend/sw.ts", "./frontend/vite-env.d.ts"],
+  "exclude": [],
   "compilerOptions": {
     "lib": ["ES2022", "WebWorker"]
   }

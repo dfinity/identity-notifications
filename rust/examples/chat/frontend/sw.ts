@@ -25,8 +25,10 @@ import {
 
 declare const self: ServiceWorkerGlobalScope;
 
-/** A text action, which the DOM types do not describe. */
-interface ReplyAction extends NotificationAction {
+/** A text action on a notification, which the worker types do not describe. */
+interface ReplyAction {
+  action: string;
+  title: string;
   type: "text";
   placeholder: string;
 }
