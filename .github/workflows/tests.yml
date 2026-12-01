@@ -21,9 +21,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: rust/examples/chat/.node-version
+          cache: npm
+          cache-dependency-path: rust/examples/chat/package-lock.json
+      # The example canister embeds its built frontend, so compiling it needs
+      # that first.
+      - name: Build the example's frontend
+        working-directory: rust/examples/chat
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
+      - name: Lint and test the example canister
+        run: |
+          cargo clippy -p chat-example --all-targets -- -D warnings
+          cargo test -p chat-example
       - name: Build the example canister
         run: cargo build --release --target wasm32-unknown-unknown -p chat-example
       - name: Check the example's candid is current
@@ -44,6 +60,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: rust/examples/chat/.node-version
+          cache: npm
+          cache-dependency-path: rust/examples/chat/package-lock.json
+      - name: Build the example's frontend
+        working-directory: rust/examples/chat
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
       - name: Pin the IC crates to the lowest versions Cargo.toml allows
         run: |
           # Dependents first: ic-cdk at its floor is what lets candid go down to its own.

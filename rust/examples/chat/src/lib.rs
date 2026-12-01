@@ -1,259 +1,499 @@
-//! A chat canister, to show what using the library looks like from outside:
-//! one-to-one conversations and groups, and three calls into the library.
+//! One chatroom, to try Internet Identity notifications end to end.
+//!
+//! Every message notifies everyone else in the room. Each member has one
+//! notification for the room, which the newest message replaces, and a read
+//! position that every device of theirs counts unread messages from. Members
+//! can claim a name, unique among the names claimed. The canister
+//! serves its own frontend, and lists itself as the one canister allowed to
+//! notify for its origin.
 
-use candid::{CandidType, Principal};
-use ic_cdk::api::{msg_caller, time};
-use ic_cdk::{init, post_upgrade, query, update};
+use candid::{CandidType, Deserialize, Principal};
+use ic_asset_certification::{Asset, AssetConfig, AssetEncoding, AssetFallbackConfig, AssetRouter};
+use ic_cdk::api::{canister_self, certified_data_set, data_certificate, msg_caller, time, trap};
+use ic_cdk::{init, post_upgrade, pre_upgrade, query, update};
+use ic_http_certification::{HttpRequest, HttpResponse, StatusCode};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
-use ic_stable_structures::storable::Bound;
-use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap, Storable};
+use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap};
 use identity_notifications as notifications;
-use identity_notifications::{Memories, Metrics, Notification};
-use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use identity_notifications::{Memories, Metrics, Notification, Value};
+use include_dir::{include_dir, Dir};
 use std::cell::RefCell;
+use std::time::Duration;
+
+mod names;
+mod room;
+use room::{Refused, Room};
 
 type Memory = VirtualMemory<DefaultMemoryImpl>;
 
-/// This app's own memories. The library's are named where it is handed them,
-/// below.
-const CHATS_MEMORY: MemoryId = MemoryId::new(0);
-const READ_MEMORY: MemoryId = MemoryId::new(1);
-const LOOKED_AT_MEMORY: MemoryId = MemoryId::new(2);
+/// What every message notification is about: the one room. A new message
+/// replaces the notification of the last, and reading the room dismisses it.
+const MESSAGES_KEY: &str = "messages";
 
-/// Someone whose page reported this conversation this recently is looking at
-/// it, so a new message there needs no notification; other conversations still
-/// notify them. It covers the 5 second report interval, the time an update call
-/// takes to land, and one late or missed report.
-const LOOKING_WINDOW_NANOS: u64 = 10_000_000_000;
+/// How long a message notification is worth delivering: a day, the most
+/// Internet Identity keeps one for. It carries the newest message, so a device
+/// that was offline still learns the room moved on.
+const MESSAGES_EXPIRY: Duration = Duration::from_secs(24 * 60 * 60);
 
-// The two endpoints Internet Identity calls. Nothing else to wire up.
+/// The library's memories are 0 to 2 and 6; this app keeps out of them.
+const NAMES_MEMORY: MemoryId = MemoryId::new(3);
+/// The room, written out before an upgrade and read back after it.
+const ROOM_MEMORY: MemoryId = MemoryId::new(4);
+/// How far each member has read, by the time of the newest message read.
+const READ_MEMORY: MemoryId = MemoryId::new(5);
+
+// The endpoints Internet Identity calls: the content of a notification this
+// canister sent, and the reports that one was shown and acted on.
 notifications::endpoints!();
 
-#[derive(Clone, CandidType, Serialize, Deserialize)]
-struct Message {
-    from: Principal,
-    text: String,
-    at: u64,
-}
+/// The canisters Internet Identity accepts notifications for this origin from.
+/// This canister sends its own, so it lists itself.
+const NOTIFICATION_SENDERS_PATH: &str = "/.well-known/ii-notification-senders";
 
-#[derive(Clone, Default, CandidType, Serialize, Deserialize)]
-struct Conversation {
-    members: Vec<Principal>,
-    messages: Vec<Message>,
-}
+/// What this app is made of, for an agent that wants to use it: one canister,
+/// this one. Serving it opts the app into ICP MCP under the App Operator
+/// Terms; see the README.
+const IC_ARCHITECTURE_PATH: &str = "/.well-known/ic-architecture";
 
-impl Storable for Conversation {
-    const BOUND: Bound = Bound::Unbounded;
+/// The guide an agent reads after the Candid interface: what the types do not
+/// say. Kept beside the code so a change to one is a change to the other.
+const API_DOC: &str = include_str!("../api_doc.md");
 
-    fn to_bytes(&self) -> Cow<'_, [u8]> {
-        Cow::Owned(candid::encode_one(self).expect("candid encoding"))
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        candid::encode_one(&self).expect("candid encoding")
-    }
-
-    fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        candid::decode_one(bytes.as_ref()).expect("candid decoding")
-    }
-}
+static ASSET_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/dist");
 
 thread_local! {
+    static ROOM: RefCell<Room> = RefCell::new(Room::default());
+    static ASSETS: RefCell<AssetRouter<'static>> = RefCell::new(AssetRouter::new());
     static MEMORIES: RefCell<MemoryManager<DefaultMemoryImpl>> =
         RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
-
-    static CHATS: RefCell<StableBTreeMap<String, Conversation, Memory>> = RefCell::new(
-        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(CHATS_MEMORY))),
+    /// Who is called what: a name is a fact about an identity, kept for as
+    /// long as the canister is.
+    static NAMES: RefCell<StableBTreeMap<Principal, String, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(NAMES_MEMORY))),
     );
-
-    static READ: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
+    /// The room as Candid, under one key, between `pre_upgrade` and
+    /// `post_upgrade`: it is small enough to write out whole.
+    static SAVED_ROOM: RefCell<StableBTreeMap<u8, Vec<u8>, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(ROOM_MEMORY))),
+    );
+    /// The time of the newest message each member has read, so every device
+    /// of theirs counts the same messages as unread.
+    static READ: RefCell<StableBTreeMap<Principal, u64, Memory>> = RefCell::new(
         StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(READ_MEMORY))),
     );
-
-    static LOOKED_AT: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
-        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(LOOKED_AT_MEMORY))),
-    );
 }
 
-/// One-to-one conversations are named by their two members, so both sides
-/// arrive at the same one.
-fn direct_id(a: Principal, b: Principal) -> String {
-    let (first, second) = if a < b { (a, b) } else { (b, a) };
-    format!("{first}|{second}")
-}
-
-#[update]
-fn create_group(name: String, members: Vec<Principal>) -> String {
-    let id = format!("group:{name}");
-    let caller = msg_caller();
-    let mut members = members;
-    if !members.contains(&caller) {
-        members.push(caller);
-    }
-
-    CHATS.with_borrow_mut(|chats| {
-        chats.insert(
-            id.clone(),
-            Conversation {
-                members,
-                messages: Vec::new(),
+#[init]
+fn init() {
+    init_assets();
+    MEMORIES.with_borrow(|manager| {
+        notifications::init(
+            manager,
+            Memories {
+                entries: MemoryId::new(0),
+                content: MemoryId::new(1),
+                metrics: MemoryId::new(2),
+                state: MemoryId::new(6),
             },
+            None,
         )
     });
-    id
 }
 
+/// The room lives on the heap and is written to stable memory for the
+/// upgrade. The names, read positions and the notification library's state
+/// are in stable memory and only need their handles back.
+#[pre_upgrade]
+fn pre_upgrade() {
+    let room = ROOM.with_borrow(|room| candid::encode_one(room).expect("the room encodes"));
+    SAVED_ROOM.with_borrow_mut(|saved| saved.insert(0, room));
+}
+
+#[post_upgrade]
+fn post_upgrade() {
+    init();
+    if let Some(saved) = SAVED_ROOM.with_borrow_mut(|saved| saved.remove(&0)) {
+        let room = candid::decode_one(&saved).expect("the saved room decodes");
+        ROOM.with_borrow_mut(|current| *current = room);
+    }
+}
+
+// ===== The room =====
+
+/// Joins the room, which is what makes the caller a recipient of what others
+/// send. Nothing happens for somebody already in.
 #[update]
-fn send_direct(to: Principal, text: String) {
-    let caller = msg_caller();
-    let id = direct_id(caller, to);
-
-    CHATS.with_borrow_mut(|chats| {
-        if !chats.contains_key(&id) {
-            chats.insert(
-                id.clone(),
-                Conversation {
-                    members: vec![caller, to],
-                    messages: Vec::new(),
-                },
-            );
-        }
-    });
-
-    post(&id, caller, text);
+fn join() {
+    let who = signed_in_caller();
+    ROOM.with_borrow_mut(|room| room.join(who, time()))
+        .unwrap_or_else(refuse)
 }
 
+/// Leaves the room, so the caller stops being notified.
 #[update]
-fn send_to_group(id: String, text: String) {
-    post(&id, msg_caller(), text);
+fn leave() {
+    let who = signed_in_caller();
+    ROOM.with_borrow_mut(|room| room.leave(who))
 }
 
-/// Everyone in the conversation except the sender hears about it, unless they
-/// are reading it right now.
-fn post(id: &str, from: Principal, text: String) {
-    let members = CHATS.with_borrow_mut(|chats| {
-        let Some(mut conversation) = chats.get(&id.to_string()) else {
-            return Vec::new();
-        };
-        conversation.messages.push(Message {
-            from,
-            text: text.clone(),
-            at: time(),
-        });
-        let members = conversation.members.clone();
-        chats.insert(id.to_string(), conversation);
-        members
-    });
+/// Posts a message and notifies everyone else in the room who is not looking
+/// at it.
+#[update]
+fn send(text: String) {
+    let from = signed_in_caller();
+    let posted = ROOM
+        .with_borrow_mut(|room| room.post(from, &text, time()))
+        .unwrap_or_else(refuse);
 
-    let now = time();
-    let is_looking = |member: &Principal| {
-        LOOKED_AT
-            .with_borrow(|looked_at| looked_at.get(&format!("{member}|{id}")))
-            .is_some_and(|at| now.saturating_sub(at) < LOOKING_WINDOW_NANOS)
-    };
-
-    for member in members
-        .into_iter()
-        .filter(|member| *member != from && !is_looking(member))
-    {
+    let author = name_of(from).unwrap_or_else(|| short(from));
+    for recipient in posted.recipients {
         notifications::send(
-            member,
+            recipient,
             Notification {
-                title: title(id, from),
-                body: Some(text.clone()),
-                url: Some(format!("https://chat.example.com/c/{id}")),
-                // Names what this is about, so the next message updates this
-                // notification rather than stacking another beside it.
-                key: Some(id.to_string()),
+                // Internet Identity puts this app's name in front of the title,
+                // so the title itself names who wrote it.
+                title: author.clone(),
+                body: Some(posted.message.text.clone()),
+                url: app_url(),
+                // The writer, whose avatar the app's service worker draws as
+                // the notification's icon.
+                metadata: Some(vec![("sender".into(), Value::Text(from.to_text()))]),
+                key: Some(MESSAGES_KEY.to_string()),
+                expires_in: Some(MESSAGES_EXPIRY),
                 ..Default::default()
             },
         );
     }
 }
 
-/// Read state is a marker: it moves forward as they read and back when they
-/// mark something unread again. The notification is stale only once nothing in
-/// the conversation is unread.
+/// The caller has read up to the message at `up_to`, or up to now where it is
+/// absent. Their notification for the room is dismissed unless a message from
+/// somebody else came in after that, which they have not read. For the next
+/// [`room::LOOKING_NS`] they are looking at the room, and a new message does
+/// not notify them.
 #[update]
-fn mark_read(id: String, up_to: u64) {
-    let caller = msg_caller();
-    READ.with_borrow_mut(|read| read.insert(format!("{caller}|{id}"), up_to));
-
-    let newest = CHATS.with_borrow(|chats| {
-        chats
-            .get(&id)
-            .and_then(|conversation| conversation.messages.last().map(|message| message.at))
+fn mark_read(up_to: Option<u64>) {
+    let who = signed_in_caller();
+    ROOM.with_borrow_mut(|room| room.read(who, time()));
+    let up_to = up_to.unwrap_or_else(time);
+    READ.with_borrow_mut(|read| {
+        let at = read.get(&who).unwrap_or(0).max(up_to);
+        read.insert(who, at);
     });
-
-    if newest.is_some_and(|newest| up_to >= newest) {
-        notifications::dismiss(caller, &id);
+    let unread = ROOM.with_borrow(|room| {
+        room.messages
+            .iter()
+            .any(|message| message.from != who && message.at > up_to)
+    });
+    if !unread {
+        notifications::dismiss(who, MESSAGES_KEY);
     }
 }
 
-/// The page calls this every 5 seconds while the conversation is open, the
-/// page is visible and focused, and there was real input in the last 60
-/// seconds, so the canister knows who is looking at which conversation. Focus
-/// alone would let a page nobody sits at silence every other device.
-#[update]
-fn looking_at(id: String) {
-    let caller = msg_caller();
-    LOOKED_AT.with_borrow_mut(|looked_at| looked_at.insert(format!("{caller}|{id}"), time()));
+/// The time of the newest message the caller has read; zero for none.
+#[query]
+fn read_up_to() -> u64 {
+    READ.with_borrow(|read| read.get(&msg_caller()).unwrap_or(0))
 }
 
+/// The room, with the names of everyone in it or heard in it.
 #[query]
-fn messages(id: String) -> Vec<Message> {
-    CHATS.with_borrow(|chats| {
-        chats
-            .get(&id)
-            .map(|conversation| conversation.messages)
-            .unwrap_or_default()
+fn room() -> Room {
+    let mut room = ROOM.with_borrow(Clone::clone);
+    let mut named: Vec<Principal> = room
+        .members
+        .iter()
+        .map(|member| member.who)
+        .chain(room.messages.iter().map(|message| message.from))
+        .collect();
+    named.sort();
+    named.dedup();
+    room.names = named
+        .into_iter()
+        .filter_map(|who| name_of(who).map(|name| (who, name)))
+        .collect();
+    room
+}
+
+/// Claims a name for the caller, replacing the one they had: the name as
+/// written where nobody else has it, else the first free `name_1`, `name_2`,
+/// … Returns the name given. Names are kept across upgrades.
+#[update]
+fn claim_name(wanted: String) -> String {
+    let who = signed_in_caller();
+    NAMES.with_borrow_mut(|names| {
+        let taken_by_others = |candidate: &str| {
+            names
+                .iter()
+                .any(|entry| *entry.key() != who && names::same(&entry.value(), candidate))
+        };
+        let Some(name) = names::assign(&wanted, taken_by_others) else {
+            trap("a name needs at least one character");
+        };
+        names.insert(who, name.clone());
+        name
     })
 }
 
-/// A month of hourly buckets in one reply — some 30KB, so a dashboard takes the
-/// lot and slices it client-side.
+fn name_of(who: Principal) -> Option<String> {
+    NAMES.with_borrow(|names| names.get(&who))
+}
+
+/// The notification library's delivery metrics, an hour per bucket.
 #[query]
-fn delivery_metrics() -> Metrics {
+fn notification_metrics() -> Metrics {
     notifications::metrics()
 }
 
-fn title(id: &str, from: Principal) -> String {
-    if id.starts_with("group:") {
-        format!("{id} · {from}")
-    } else {
-        from.to_string()
+/// What the notification library is configured with, read from the canister's
+/// environment as the library reads it. The library notes a misconfiguration
+/// when a send hits one and never takes the note back, so this is what says
+/// whether one still stands.
+#[derive(Clone, Debug, CandidType, Deserialize)]
+pub struct NotificationConfig {
+    /// `notification_origin`, where it is set and not empty.
+    pub origin: Option<String>,
+    /// `notification_sender`, where it is set and a principal.
+    pub sender: Option<Principal>,
+}
+
+/// What the Candid interface does not say: units, who may call what, what
+/// cannot be undone. For an agent, after the interface and before a call.
+#[query]
+fn get_api_doc() -> String {
+    API_DOC.to_string()
+}
+
+#[query]
+fn notification_config() -> NotificationConfig {
+    NotificationConfig {
+        origin: configured_origin(),
+        sender: environment("notification_sender")
+            .and_then(|sender| Principal::from_text(sender).ok()),
     }
 }
 
-#[init]
-fn init() {
-    open_notifications();
+/// An environment variable the canister was deployed with, where it is set
+/// and not empty.
+fn environment(name: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use ic_cdk::api::{env_var_name_exists, env_var_value};
+
+        if env_var_name_exists(name) {
+            let value = env_var_value(name);
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = name;
+        None
+    }
 }
 
-/// Nothing to save and nothing to restore: both this app's conversations and
-/// the library's state are already in stable memory. All an upgrade needs is
-/// the handle back.
-#[post_upgrade]
-fn post_upgrade() {
-    open_notifications();
+fn configured_origin() -> Option<String> {
+    environment("notification_origin")
 }
 
-/// Which memory each part of the library gets: ids 10 to 13, clear of this
-/// app's own.
-fn open_notifications() {
-    MEMORIES.with_borrow(|manager| {
-        notifications::init(
-            manager,
-            Memories {
-                entries: MemoryId::new(10),
-                content: MemoryId::new(11),
-                metrics: MemoryId::new(12),
-                state: MemoryId::new(13),
-                pauses: MemoryId::new(14),
+fn signed_in_caller() -> Principal {
+    let caller = msg_caller();
+    if caller == Principal::anonymous() {
+        trap("sign in first");
+    }
+    caller
+}
+
+fn refuse<T>(refused: Refused) -> T {
+    trap(refused.message())
+}
+
+/// A principal as the frontend shows it: its first and last groups.
+fn short(principal: Principal) -> String {
+    let text = principal.to_text();
+    let mut groups = text.split('-');
+    match (groups.next(), groups.next_back()) {
+        (Some(first), Some(last)) => format!("{first}…{last}"),
+        _ => text,
+    }
+}
+
+/// Where acting on a notification takes the user: this app. Internet Identity
+/// refuses a URL off the sending origin, which is the origin the library is
+/// configured with, so that is the one named here.
+fn app_url() -> Option<String> {
+    configured_origin().map(|origin| format!("{origin}/"))
+}
+
+// ===== The frontend =====
+
+/// Where a request for nothing the canister has ends up: a certified 404,
+/// so a gateway passes it on as one. An uncertified answer it refuses as a
+/// 503, which reads as the app being down to whoever asked for a file the
+/// app does not have, such as `/.well-known/ii-derivation-origin`.
+const NOT_FOUND_PATH: &str = "not-found.txt";
+
+#[query]
+fn http_request(request: HttpRequest) -> HttpResponse<'static> {
+    ASSETS.with_borrow(|assets| {
+        assets
+            .serve_asset(
+                &data_certificate().expect("a query has a data certificate"),
+                &request,
+            )
+            .unwrap_or_else(|error| trap(format!("could not serve the asset: {error}")))
+    })
+}
+
+/// Readable from any origin: Internet Identity's service worker reads the
+/// well-known files from its own origin before it opens a notification's link.
+fn static_headers() -> Vec<(String, String)> {
+    vec![("Access-Control-Allow-Origin".to_string(), "*".to_string())]
+}
+
+/// Tells the page which canister it is served by, which its host does not
+/// always say: a custom domain, or the local gateway's name-based URL.
+fn name_canister(html: &str) -> String {
+    html.replacen(
+        "<head>",
+        &format!(
+            r#"<head><meta name="canister-id" content="{}">"#,
+            canister_self().to_text()
+        ),
+        1,
+    )
+}
+
+/// Every file under `dir`, with its path relative to the embedded root.
+fn files_in(dir: &'static Dir<'static>) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = dir
+        .files()
+        .map(|file| {
+            (
+                file.path().to_string_lossy().into_owned(),
+                file.contents().to_vec(),
+            )
+        })
+        .collect();
+    for subdir in dir.dirs() {
+        files.extend(files_in(subdir));
+    }
+    files
+}
+
+fn content_type_of(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("html") => "text/html",
+        Some("js") => "text/javascript",
+        Some("css") => "text/css",
+        Some("json") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") => "image/jpeg",
+        Some("ico") => "image/x-icon",
+        Some("txt") => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Everything in `dist/`, the two well-known files that name this canister
+/// (the sender list for Internet Identity, the architecture manifest for an
+/// agent) and the not-found answer. The files naming the canister are written
+/// here rather than committed, since the id is only known once it exists.
+fn init_assets() {
+    let id = canister_self().to_text();
+    let mut assets = Vec::new();
+    let mut configs = Vec::new();
+
+    for (path, content) in files_in(&ASSET_DIR) {
+        let is_html = path.ends_with(".html");
+        let content = if is_html {
+            name_canister(std::str::from_utf8(&content).expect("HTML is UTF-8")).into_bytes()
+        } else {
+            content
+        };
+        // Vite names everything but the page by its hash, so it never changes
+        // under a URL; the page does, and is what names the rest.
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, no-cache, no-store"
+        };
+        let mut headers = static_headers();
+        headers.push(("Cache-Control".to_string(), cache.to_string()));
+        configs.push(AssetConfig::File {
+            path: path.clone(),
+            content_type: Some(content_type_of(&path).to_string()),
+            headers,
+            fallback_for: vec![],
+            aliased_by: if path == "index.html" {
+                vec!["/".to_string()]
+            } else {
+                vec![]
             },
-            None,
-        )
+            encodings: vec![AssetEncoding::Identity.default_config()],
+        });
+        assets.push(Asset::new(path, content));
+    }
+
+    for (path, json) in [
+        (
+            NOTIFICATION_SENDERS_PATH,
+            serde_json::json!({ "senders": [id] }),
+        ),
+        (
+            IC_ARCHITECTURE_PATH,
+            serde_json::json!({
+                "version": "1.0.0",
+                "canisters": [{
+                    "id": id,
+                    "name": "notification_chat",
+                    "role": "the app: its backend and its frontend",
+                    "description": "one chat room whose messages notify through Internet Identity; call get_api_doc() first",
+                }],
+            }),
+        ),
+    ] {
+        let path = path.trim_start_matches('/').to_string();
+        let mut headers = static_headers();
+        headers.push((
+            "Cache-Control".to_string(),
+            "public, no-cache, no-store".to_string(),
+        ));
+        configs.push(AssetConfig::File {
+            path: path.clone(),
+            content_type: Some("application/json".to_string()),
+            headers,
+            fallback_for: vec![],
+            aliased_by: vec![],
+            encodings: vec![AssetEncoding::Identity.default_config()],
+        });
+        assets.push(Asset::new(path, json.to_string().into_bytes()));
+    }
+
+    configs.push(AssetConfig::File {
+        path: NOT_FOUND_PATH.to_string(),
+        content_type: Some("text/plain".to_string()),
+        headers: static_headers(),
+        fallback_for: vec![AssetFallbackConfig {
+            scope: "/".to_string(),
+            status_code: Some(StatusCode::NOT_FOUND),
+        }],
+        aliased_by: vec![],
+        encodings: vec![AssetEncoding::Identity.default_config()],
+    });
+    assets.push(Asset::new(NOT_FOUND_PATH, b"Not found.".to_vec()));
+
+    ASSETS.with_borrow_mut(|router| {
+        router.delete_all_assets();
+        router
+            .certify_assets(assets, configs)
+            .unwrap_or_else(|error| trap(format!("could not certify the assets: {error}")));
+        certified_data_set(router.root_hash());
     });
 }
 
@@ -261,11 +501,20 @@ ic_cdk::export_candid!();
 
 #[cfg(test)]
 mod tests {
-    /// Writes `chat.did` beside the crate, so the interface in the repo is the
-    /// one the code exports rather than one somebody hand-edited.
+    use super::*;
+
+    #[test]
+    fn a_principal_is_shortened_to_its_ends() {
+        let principal = Principal::from_text("rdmx6-jaaaa-aaaaa-aaadq-cai").unwrap();
+        assert_eq!(short(principal), "rdmx6…cai");
+        assert_eq!(short(Principal::anonymous()), "2vxsx…fae");
+    }
+
+    /// Writes `chat.did` beside the crate with `BLESS=1`, so the interface in
+    /// the repo is the one the code exports rather than one somebody hand-edited.
     #[test]
     fn candid_is_up_to_date() {
-        let exported = super::__export_service();
+        let exported = __export_service();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("chat.did");
 
         if std::env::var("BLESS").is_ok() {

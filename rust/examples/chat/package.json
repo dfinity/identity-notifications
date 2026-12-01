@@ -1,0 +1,26 @@
+{
+  "name": "identity-notifications-chat-example",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@icp-sdk/auth": "file:vendor/icp-sdk-auth-11.2.1.tgz",
+    "@icp-sdk/core": "^6.1.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "check": "tsc --noEmit && tsc --noEmit -p tsconfig.sw.json",
+    "build": "npm run check && vite build && vite build -c vite.sw.config.ts",
+    "format": "prettier --write .",
+    "format-check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "prettier": "3.8.1",
+    "typescript": "5.9.3",
+    "vite": "^7.3.1"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
