@@ -60,7 +60,8 @@ module {
   type Schedule = Map.Map<(Time.Time, Nat64), Entry>;
 
   public type State = {
-    ready : LaneQueue.State<Entry>;
+    /// Ordered within a lane by expiry, so the soonest to expire leads it.
+    ready : LaneQueue.State<(Time.Time, Nat64), Entry>;
     parked : Schedule;
     accepted : Schedule;
     content : Map.Map<Nat64, Types.Content>;
@@ -72,7 +73,7 @@ module {
   };
 
   public func empty() : State = {
-    ready = LaneQueue.empty<Entry>(LANES);
+    ready = LaneQueue.empty<(Time.Time, Nat64), Entry>(LANES);
     parked = Map.empty<(Time.Time, Nat64), Entry>();
     accepted = Map.empty<(Time.Time, Nat64), Entry>();
     content = Map.empty<Nat64, Types.Content>();
@@ -95,8 +96,6 @@ module {
     case (?#low) 2;
     case (?#veryLow) 3
   };
-
-  public func soonestExpiry(a : Entry, b : Entry) : Order.Order = Int.compare(a.expiresAt, b.expiresAt);
 
   /// Adds a notification, or replaces the one its key already names. One
   /// without a key takes `keylessId`. `null` when the capacity ceiling refused
@@ -159,7 +158,11 @@ module {
         // a dormant recipient costs an app one round of refusals however often
         // it repeats the key. The lane it was queued in stands either way.
         if (queued(entry.stage) and not isOutWithBatch(self, id)) {
-          if (not entry.retried) entry.expiresAt := expiresAt;
+          if (not entry.retried) {
+            unfile(self, entry);
+            entry.expiresAt := expiresAt;
+            file(self, entry)
+          };
           return ?id
         };
         // Out with a batch or accepted, so Internet Identity has, or is being
@@ -279,7 +282,7 @@ module {
   /// Up to `count` entries out of their lanes, out with a batch until
   /// Internet Identity's answer places each one.
   public func take(self : State, count : Nat) : [Entry] {
-    let batch = self.ready.take<Entry>(WEIGHTS, count, soonestExpiry);
+    let batch = self.ready.take<(Time.Time, Nat64), Entry>(WEIGHTS, count, byTime);
     for (entry in batch.values()) {
       self.inFlight.add(Nat64.compare, entry.id)
     };
@@ -391,7 +394,6 @@ module {
   /// Notifications waiting for Internet Identity to accept them.
   public func backlog(self : State) : Nat = self.queued;
 
-  /// Content the app has not dismissed, so still worth sending.
   /// Whether this entry is out with a batch, so an answer to that batch is its
   /// own rather than one for an attempt a resend has since replaced.
   func isOutWithBatch(self : State, id : Nat64) : Bool = self.inFlight.contains(Nat64.compare, id);
@@ -402,6 +404,7 @@ module {
     case null false
   };
 
+  /// Content the app has not dismissed, so still worth sending.
   func isLive(self : State, id : Nat64) : Bool = switch (self.content.get(Nat64.compare, id)) {
     case (?content) not content.dismissed;
     case null false
@@ -416,27 +419,40 @@ module {
   };
 
   /// Puts an entry in one of the three places and takes it out of the one it
-  /// was in. A lane is left to `take`, which pops what it hands out.
+  /// was in.
   func place(self : State, entry : Entry, stage : Destination, at : Time.Time) {
-    switch (entry.stage) {
-      case (#parked) self.parked.remove(byTime, (entry.dueAt, entry.id));
-      case (#accepted) self.accepted.remove(byTime, (entry.expiresAt, entry.id));
-      case (#nowhere or #waiting) {}
-    };
-
+    unfile(self, entry);
     self.inFlight.remove(Nat64.compare, entry.id);
     let wasQueued = queued(entry.stage);
     entry.stage := stage;
     entry.dueAt := at;
-
-    switch stage {
-      case (#waiting) self.ready.push<Entry>(entry.lane, entry, soonestExpiry);
-      case (#parked) self.parked.add(byTime, (at, entry.id), entry);
-      case (#accepted) self.accepted.add(byTime, (entry.expiresAt, entry.id), entry)
-    };
+    file(self, entry);
 
     if (queued(stage) and not wasQueued) self.queued += 1;
     if (wasQueued and not queued(stage)) self.queued -= 1
+  };
+
+  /// Puts an entry in the order its stage keeps, by the fields that order it.
+  func file(self : State, entry : Entry) {
+    switch (entry.stage) {
+      case (#waiting) self.ready.add(entry.lane, (entry.expiresAt, entry.id), entry, byTime);
+      case (#parked) self.parked.add(byTime, (entry.dueAt, entry.id), entry);
+      case (#accepted) self.accepted.add(byTime, (entry.expiresAt, entry.id), entry);
+      case (#nowhere) {}
+    }
+  };
+
+  /// Takes an entry out of the order its stage keeps, before a field that
+  /// orders it changes. One out with a batch is in none: `take` took it out
+  /// of its lane.
+  func unfile(self : State, entry : Entry) {
+    if (isOutWithBatch(self, entry.id)) return;
+    switch (entry.stage) {
+      case (#waiting) self.ready.remove(entry.lane, (entry.expiresAt, entry.id), byTime);
+      case (#parked) self.parked.remove(byTime, (entry.dueAt, entry.id));
+      case (#accepted) self.accepted.remove(byTime, (entry.expiresAt, entry.id));
+      case (#nowhere) {}
+    }
   };
 
   /// Takes a notification out of every place it is in, content included.
@@ -449,11 +465,7 @@ module {
   func unplace(self : State, id : Nat64) {
     switch (self.entries.get(Nat64.compare, id)) {
       case (?entry) {
-        switch (entry.stage) {
-          case (#parked) self.parked.remove(byTime, (entry.dueAt, entry.id));
-          case (#accepted) self.accepted.remove(byTime, (entry.expiresAt, entry.id));
-          case (#nowhere or #waiting) {}
-        };
+        unfile(self, entry);
         if (queued(entry.stage)) self.queued -= 1;
         self.entries.remove(Nat64.compare, id)
       };
@@ -497,32 +509,30 @@ module {
     var lane = LANES;
     while (lane > 0) {
       lane -= 1;
-      let parked = self.parked.values().filter(func(entry : Entry) : Bool = entry.lane == lane).toArray().sort(soonestExpiry);
+      let parked = self.parked.values().filter(func(entry : Entry) : Bool = entry.lane == lane).toArray().sort(func(a : Entry, b : Entry) : Order.Order = Int.compare(a.expiresAt, b.expiresAt));
       var nextParked = 0;
 
       label shedding loop {
         if (self.bytes + needed <= capacityBytes) return true;
 
         let soonestParked = if (nextParked < parked.size()) ?parked[nextParked] else null;
-        let victim = switch (self.ready.peek<Entry>(lane), soonestParked) {
+        let leading = switch (self.ready.lanes[lane].minEntry()) {
+          case (?(_, entry)) ?entry;
+          case null null
+        };
+        let victim = switch (leading, soonestParked) {
           case (?waiting, ?parkedEntry) if (parkedEntry.expiresAt < waiting.expiresAt) parkedEntry else waiting;
           case (?waiting, null) waiting;
           case (null, ?parkedEntry) parkedEntry;
           case (null, null) break shedding
         };
 
-        if (victim.stage == #parked) {
-          nextParked += 1
-        } else {
-          ignore self.ready.take<Entry>(laneOnly(lane), 1, soonestExpiry)
-        };
+        if (victim.stage == #parked) nextParked += 1;
         forget(self, victim.id)
       }
     };
     self.bytes + needed <= capacityBytes
   };
-
-  func laneOnly(only : Nat) : [Nat] = Array.tabulate<Nat>(LANES, func(lane) = if (lane == only) 1 else 0);
 
   /// What content costs in the canister's memory, which holds its text as
   /// UTF-8.
