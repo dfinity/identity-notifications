@@ -1,16 +1,50 @@
-// What the page and the service worker share: which Internet Identity to sign
-// in with, this app's canister, its interface, and where a channel opens.
+// What the page and the service worker share: how to learn which Internet
+// Identity to sign in with, this app's canister, its interface, and where a channel opens.
 
 import type { AuthClientCreateOptions } from "@icp-sdk/auth/client";
 import { Actor, HttpAgent, type Identity } from "@icp-sdk/core/agent";
+import { safeGetCanisterEnv } from "@icp-sdk/core/agent/canister-env";
 import { IDL } from "@icp-sdk/core/candid";
 import type { Principal } from "@icp-sdk/core/principal";
 
 // ===== Configuration =====
 
-export const II_URL = import.meta.env.VITE_II_URL ?? "https://id.ai/authorize";
-export const II_CANISTER_ID =
-  import.meta.env.VITE_II_CANISTER_ID ?? "rdmx6-jaaaa-aaaaa-aaadq-cai";
+/** The Internet Identity to sign in with: its canister, and where a sign-in is rendered. */
+export interface IdentityProvider {
+  canisterId: string;
+  authorizeUrl: string;
+}
+
+/** Where the auth client signs in when it is not told otherwise. */
+export const MAINNET_II_CANISTER_ID = "rdmx6-jaaaa-aaaaa-aaadq-cai";
+
+/** The app's canister variables the page reads, as `icp.yaml` names them. */
+interface AppEnv {
+  readonly PUBLIC_II_CANISTER_ID?: string;
+  readonly PUBLIC_II_AUTHORIZE_URL?: string;
+}
+
+/**
+ * The Internet Identity the canister's `PUBLIC_II_*` variables name, from the
+ * `ic_env` cookie the canister serves the page with. None where the cookie is
+ * absent, as from the dev server, or either variable is unset.
+ */
+export const identityProviderFromCookie = (): IdentityProvider | undefined => {
+  const env = safeGetCanisterEnv<AppEnv>();
+  const canisterId = env?.PUBLIC_II_CANISTER_ID;
+  const authorizeUrl = env?.PUBLIC_II_AUTHORIZE_URL;
+  return canisterId === undefined || authorizeUrl === undefined
+    ? undefined
+    : { canisterId, authorizeUrl };
+};
+
+/**
+ * Where the page records the Internet Identity for its service worker, which
+ * cannot read cookies: a cache entry holding it as JSON, or `null` for
+ * mainnet's.
+ */
+export const PROVIDER_CACHE = "identity-provider";
+export const PROVIDER_KEY = "/__identity-provider";
 
 const isLocalHost = (): boolean =>
   location.hostname === "localhost" ||
@@ -249,11 +283,16 @@ export const actorFor = async (
   });
 };
 
-/** The page and its service worker sign in alike, so they share a session. */
-export const authClientOptions: AuthClientCreateOptions = {
-  identityProvider: { authorizeUrl: II_URL, canisterId: II_CANISTER_ID },
+/**
+ * The page and its service worker sign in alike, so they share a session.
+ * Without a provider, the auth client signs in at mainnet's.
+ */
+export const authClientOptions = (
+  provider: IdentityProvider | undefined,
+): AuthClientCreateOptions => ({
+  ...(provider === undefined ? {} : { identityProvider: provider }),
   agentOptions: { host: location.origin, shouldFetchRootKey: fetchRootKey },
-};
+});
 
 /** A reply the service worker could not send, for the page's composer. */
 export const DRAFT_PARAM = "draft";

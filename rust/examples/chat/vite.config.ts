@@ -8,8 +8,6 @@ const REPLICA_URL = process.env.REPLICA_URL ?? "http://127.0.0.1:8000";
 
 export default defineConfig({
   root: "./frontend",
-  // The example's own directory, where the service worker build reads it too.
-  envDir: "..",
   build: {
     outDir: "../dist",
     emptyOutDir: true,

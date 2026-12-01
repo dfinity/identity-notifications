@@ -158,14 +158,31 @@ cargo test -p chat-example
 
 ## Deploying
 
-The canister is configured through two environment variables in `icp.yaml`,
-read by the notification library:
+The canister is configured through environment variables in `icp.yaml`. Two
+are read by the notification library:
 
 - `notification_sender`: the Internet Identity canister it sends through, and
   whose signed caller info it trusts when it serves a notification's content.
   The deployed app uses the staging deployment's, `fgte5-ciaaa-aaaad-aaatq-cai`.
 - `notification_origin`: this app's own origin, exactly as the browser reaches
   it. It names the canister, so it is only known once the canister exists.
+
+Two are the app's own, and name the Internet Identity the page and its
+service worker sign in with:
+
+- `PUBLIC_II_CANISTER_ID`: its canister, which mints the app's delegations.
+- `PUBLIC_II_AUTHORIZE_URL`: where a sign-in is rendered, its frontend's URL
+  plus `/authorize`.
+
+The canister hands every `PUBLIC_` variable to the page as an asset canister
+does: in the `ic_env` cookie on every page it serves, with the network's root
+key, as part of the certified response. The page reads it with
+`safeGetCanisterEnv` from `@icp-sdk/core/agent/canister-env`, and records the
+Internet Identity for its service worker, which cannot read cookies. With
+either variable unset, or without the cookie (the dev server), the page signs
+in at mainnet's (`https://id.ai/authorize`, `rdmx6-jaaaa-aaaaa-aaadq-cai`).
+A change to the variables reaches the page with the next upgrade, or within
+the hour when the settings change on their own.
 
 So a first deployment to mainnet (`-e ic`) is two deploys:
 
@@ -183,16 +200,14 @@ itself, which is how Internet Identity learns it may send for that origin.
 ### Pointing at another Internet Identity
 
 The canister sends through the Internet Identity in `notification_sender`,
-and the page and its service worker sign in with the one `.env` beside this
-README names (`VITE_II_URL`, its authorize URL, and `VITE_II_CANISTER_ID`),
-which Vite reads at build time. Both name the
-staging deployment at `https://beta.id.ai`, as the deployed app does; without
-`.env` the page signs in with mainnet's (`https://id.ai/authorize`,
-`rdmx6-jaaaa-aaaaa-aaadq-cai`). Both halves have to name the same deployment,
-or consent given at one is unknown to the other; the stats panel says so when
-they differ. To use another one, put its backend canister into
-`notification_sender` and into `VITE_II_CANISTER_ID`, and its frontend's URL
-plus `/authorize` into `VITE_II_URL`.
+and the page signs in at the one `PUBLIC_II_CANISTER_ID` and
+`PUBLIC_II_AUTHORIZE_URL` name. Both name the staging deployment at
+`https://beta.id.ai`, as the deployed app does. They have to name the same
+deployment, or consent given at one is unknown to the other; the stats panel
+says so when they differ. To use another one, put its backend canister into
+`notification_sender` and `PUBLIC_II_CANISTER_ID`, and its frontend's URL plus
+`/authorize` into `PUBLIC_II_AUTHORIZE_URL`. Nothing is rebuilt: the page
+reads them at runtime.
 
 The instance must have notifications enabled, or sign-in works but every
 consent request is refused.

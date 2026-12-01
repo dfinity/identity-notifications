@@ -3,8 +3,10 @@
 canisters:
   - name: notification_chat
     settings:
-      # Read by the notification library (the identity-notifications crate).
       environment_variables:
+        # The notification_* variables are read by the notification library
+        # (the identity-notifications crate).
+        #
         # The Internet Identity this canister sends through, and whose signed
         # caller info it trusts when it serves a notification's content.
         # Mainnet's by default; a local Internet Identity has its own id.
@@ -14,6 +16,15 @@ canisters:
         # read the id, fill this in, deploy again. Until then nothing is sent
         # and the stats panel says "misconfigured: origin".
         notification_origin: "https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net"
+        #
+        # The app's own: the Internet Identity the page and its service worker
+        # sign in with, its canister and the URL a sign-in is rendered at. The
+        # canister hands every PUBLIC_ variable to the page in the ic_env
+        # cookie, as an asset canister does. With either unset the page signs
+        # in at mainnet's. Consent given at one Internet Identity is unknown
+        # to another, so name the one notification_sender names.
+        PUBLIC_II_CANISTER_ID: "fgte5-ciaaa-aaaad-aaatq-cai"
+        PUBLIC_II_AUTHORIZE_URL: "https://beta.id.ai/authorize"
     build:
       steps:
         - type: script

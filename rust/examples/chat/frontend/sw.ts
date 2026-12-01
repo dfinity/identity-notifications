@@ -18,6 +18,9 @@ import {
   channelAt,
   type ChannelId,
   DRAFT_PARAM,
+  type IdentityProvider,
+  PROVIDER_CACHE,
+  PROVIDER_KEY,
 } from "./canister";
 
 declare const self: ServiceWorkerGlobalScope;
@@ -64,7 +67,20 @@ const showReplied = async (notification: Notification, text: string) => {
   } as NotificationOptions);
 };
 
-const authClient = new AuthClient(authClientOptions);
+/**
+ * Signs in at the Internet Identity the page recorded, from the cookie the
+ * canister serves it with; mainnet's where it recorded none. Made once.
+ */
+let client: Promise<AuthClient> | undefined;
+const authClient = (): Promise<AuthClient> =>
+  (client ??= caches
+    .open(PROVIDER_CACHE)
+    .then((cache) => cache.match(PROVIDER_KEY))
+    .then((recorded) => recorded?.json() as Promise<IdentityProvider | null>)
+    .catch(() => null)
+    .then(
+      (provider) => new AuthClient(authClientOptions(provider ?? undefined)),
+    ));
 
 const canisterId = (): Principal =>
   Principal.fromText(
@@ -172,7 +188,9 @@ const avatarIcon = async (
 self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
-      const payload = await authClient.fetchNotificationPayload(event);
+      const payload = await (
+        await authClient()
+      ).fetchNotificationPayload(event);
       const data = payload.options.data as PushNotificationData;
       // Dismissed or expired: nothing to show.
       if (!data.show) return;
@@ -227,7 +245,7 @@ const channelOf = (notification: Notification, url: string): ChannelId => {
 
 /** Sends the reply as the signed-in user, and marks the channel read. */
 const sendReply = async (channel: ChannelId, text: string) => {
-  const identity = await authClient.getIdentity();
+  const identity = await (await authClient()).getIdentity();
   const chat = await actorFor(canisterId(), identity);
   await chat.send(channel, text);
   await chat.mark_read(channel, []);
@@ -235,8 +253,8 @@ const sendReply = async (channel: ChannelId, text: string) => {
 
 self.addEventListener("notificationclick", (event: NotificationReplyEvent) => {
   // First, so a worker stopped early still counts the open.
-  const opened = authClient
-    .markNotificationOpened(event)
+  const opened = authClient()
+    .then((signed) => signed.markNotificationOpened(event))
     .catch(() => undefined);
   event.waitUntil(
     (async () => {
@@ -267,6 +285,8 @@ self.addEventListener("notificationclick", (event: NotificationReplyEvent) => {
 
 self.addEventListener("pushsubscriptionchange", (event) => {
   (event as ExtendableEvent).waitUntil(
-    authClient.subscribeToNotifications({ interactive: false }),
+    authClient().then((signed) =>
+      signed.subscribeToNotifications({ interactive: false }),
+    ),
   );
 });

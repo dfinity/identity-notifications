@@ -63,6 +63,9 @@ static ASSET_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/dist");
 thread_local! {
     static CHANNELS: RefCell<Channels> = RefCell::new(Channels::new(0));
     static ASSETS: RefCell<AssetRouter<'static>> = RefCell::new(AssetRouter::new());
+    /// The `ic_env` cookie the page is certified with, to tell when the
+    /// canister's variables have changed since.
+    static ENV_COOKIE: RefCell<String> = const { RefCell::new(String::new()) };
     static MEMORIES: RefCell<MemoryManager<DefaultMemoryImpl>> =
         RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
     /// Who is called what: a name is a fact about an identity, kept for as
@@ -124,7 +127,18 @@ fn start() {
             None,
         )
     });
-    ic_cdk_timers::set_timer_interval(PRUNE_INTERVAL, || async { prune() });
+    ic_cdk_timers::set_timer_interval(PRUNE_INTERVAL, || async {
+        prune();
+        recertify_if_env_changed();
+    });
+}
+
+/// Certifies the assets again where the `PUBLIC_` variables changed since
+/// they were certified: a settings update changes them without an upgrade.
+fn recertify_if_env_changed() {
+    if ENV_COOKIE.with_borrow(|certified| *certified != env_cookie()) {
+        init_assets();
+    }
 }
 
 /// Deletes what is a day old, and the notifications about deleted channels.
@@ -466,6 +480,52 @@ fn get_api_doc() -> String {
     API_DOC.to_string()
 }
 
+/// The variables the page reads, as the asset canister serves them: the
+/// network's root key and every variable whose name starts with `PUBLIC_`,
+/// in the `ic_env` cookie that `@icp-sdk/core/agent/canister-env` reads.
+fn env_cookie() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use ic_cdk::api::{env_var_count, env_var_name, env_var_value, root_key};
+
+        let mut public: Vec<(String, String)> = (0..env_var_count())
+            .map(env_var_name)
+            .filter(|name| name.starts_with("PUBLIC_"))
+            .map(|name| {
+                let value = env_var_value(&name);
+                (name, value)
+            })
+            .collect();
+        public.sort();
+        ic_env_cookie(&root_key(), &public)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        ic_env_cookie(&[], &[])
+    }
+}
+
+/// `ic_env=` and the URI-encoded `ic_root_key=<hex>&NAME=value&…`, as the
+/// asset canister writes it.
+fn ic_env_cookie(root_key: &[u8], public: &[(String, String)]) -> String {
+    let hex: String = root_key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let entries: Vec<String> = std::iter::once(format!("ic_root_key={hex}"))
+        .chain(public.iter().map(|(name, value)| format!("{name}={value}")))
+        .collect();
+    let encoded: String = entries
+        .join("&")
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect();
+    format!("ic_env={encoded}; SameSite=Lax")
+}
+
 /// An environment variable the canister was deployed with, where it is set
 /// and not empty.
 fn environment(name: &str) -> Option<String> {
@@ -587,6 +647,7 @@ fn content_type_of(path: &str) -> &'static str {
 /// here rather than committed, since the id is only known once it exists.
 fn init_assets() {
     let id = canister_self().to_text();
+    let cookie = env_cookie();
     let mut assets = Vec::new();
     let mut configs = Vec::new();
 
@@ -606,6 +667,11 @@ fn init_assets() {
         };
         let mut headers = static_headers();
         headers.push(("Cache-Control".to_string(), cache.to_string()));
+        // The page reads the Internet Identity to sign in with from it. Part
+        // of the certified response, as any header configured here.
+        if is_html {
+            headers.push(("Set-Cookie".to_string(), cookie.clone()));
+        }
         configs.push(AssetConfig::File {
             path: path.clone(),
             content_type: Some(content_type_of(&path).to_string()),
@@ -685,6 +751,7 @@ fn init_assets() {
             .unwrap_or_else(|error| trap(format!("could not certify the assets: {error}")));
         certified_data_set(router.root_hash());
     });
+    ENV_COOKIE.set(cookie);
 }
 
 ic_cdk::export_candid!();
@@ -692,6 +759,30 @@ ic_cdk::export_candid!();
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_env_cookie_is_written_as_the_asset_canister_writes_it() {
+        let cookie = ic_env_cookie(
+            &[0x0a, 0xff],
+            &[
+                (
+                    "PUBLIC_II_AUTHORIZE_URL".to_string(),
+                    "https://beta.id.ai/authorize".to_string(),
+                ),
+                (
+                    "PUBLIC_II_CANISTER_ID".to_string(),
+                    "fgte5-ciaaa-aaaad-aaatq-cai".to_string(),
+                ),
+            ],
+        );
+        assert_eq!(
+            cookie,
+            "ic_env=ic%5Froot%5Fkey%3D0aff\
+             %26PUBLIC%5FII%5FAUTHORIZE%5FURL%3Dhttps%3A%2F%2Fbeta%2Eid%2Eai%2Fauthorize\
+             %26PUBLIC%5FII%5FCANISTER%5FID%3Dfgte5%2Dciaaa%2Daaaad%2Daaatq%2Dcai\
+             ; SameSite=Lax"
+        );
+    }
 
     #[test]
     fn a_principal_is_shortened_to_its_ends() {

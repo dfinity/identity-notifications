@@ -96,7 +96,10 @@ claimed one> }`. Every member has one notification per channel (key
   counted and dropped.
 - `http_request` serves the page (also for every path under `/c/`), its
   service worker (`/sw.js`), its web app manifest and icons, and the
-  `/.well-known/` files.
+  `/.well-known/` files. The page comes with the `ic_env` cookie, as from an
+  asset canister: the network's root key and the canister's `PUBLIC_`
+  variables, `PUBLIC_II_CANISTER_ID` and `PUBLIC_II_AUTHORIZE_URL` among them,
+  which name the Internet Identity the page signs in with.
 - `_internet_identity_notification_content`, `_received` and `_opened` exist
   for Internet Identity alone, which signs its calls; any other caller gets
   null or nothing.

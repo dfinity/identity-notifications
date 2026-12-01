@@ -33,7 +33,10 @@ import {
   type NotificationConfig,
   type NotificationStats,
   DRAFT_PARAM,
-  II_CANISTER_ID,
+  identityProviderFromCookie,
+  MAINNET_II_CANISTER_ID,
+  PROVIDER_CACHE,
+  PROVIDER_KEY,
   MAIN,
 } from "./canister";
 import {
@@ -201,10 +204,16 @@ const centredPopupFeatures = (): string => {
 
 const inBrowserTab = () => window.matchMedia("(display-mode: browser)").matches;
 
+/** The Internet Identity the canister names in the cookie it serves the page with. */
+const identityProvider = identityProviderFromCookie();
+
 const clientOptions = () =>
   inBrowserTab()
-    ? authClientOptions
-    : { ...authClientOptions, windowOpenerFeatures: centredPopupFeatures() };
+    ? authClientOptions(identityProvider)
+    : {
+        ...authClientOptions(identityProvider),
+        windowOpenerFeatures: centredPopupFeatures(),
+      };
 
 let client = new AuthClient(clientOptions());
 
@@ -1355,9 +1364,10 @@ const configLines = (
       warning: true,
     });
   }
-  if (sender !== undefined && sender.toText() !== II_CANISTER_ID) {
+  const signsInAt = identityProvider?.canisterId ?? MAINNET_II_CANISTER_ID;
+  if (sender !== undefined && sender.toText() !== signsInAt) {
     lines.push({
-      text: `This page signs in at Internet Identity ${II_CANISTER_ID}, which is not the one the canister sends through: consent given at one is unknown to the other.`,
+      text: `This page signs in at Internet Identity ${signsInAt}, which is not the one the canister sends through: consent given at one is unknown to the other.`,
       warning: true,
     });
   }
@@ -2522,7 +2532,21 @@ const recordScheme = () => {
 };
 darkScheme.addEventListener("change", recordScheme);
 
+/** Records the Internet Identity for the service worker, which cannot read the cookie. */
+const recordProvider = () =>
+  caches
+    .open(PROVIDER_CACHE)
+    .then((cache) =>
+      cache.put(
+        PROVIDER_KEY,
+        new Response(JSON.stringify(identityProvider ?? null)),
+      ),
+    )
+    .catch(() => undefined);
+
 const start = async () => {
+  // Before the worker can run: it signs in with what this records.
+  await recordProvider();
   if (canUseOwnServiceWorker) {
     navigator.serviceWorker
       .register("/sw.js")
