@@ -199,5 +199,16 @@ metrics empty; see "Upgrading from 0.1" in the Changelog.
 cargo test
 ```
 
-`examples/chat` is a chat canister with one-to-one and group conversations,
-built as part of CI.
+[`examples/chat`](examples/chat) is the [notification
+chat](https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net), deployed for anyone to try:
+a canister with channels that serves its own frontend, notifies a channel's
+members of each message, skips whoever is looking at the channel, and dismisses
+a notification once its channel is read. It embeds its built frontend, so
+build that first:
+
+```
+cd examples/chat && npm ci && npm run build && cd ../..
+cargo test -p chat-example
+```
+
+CI builds, lints and tests it alongside the library.

@@ -184,4 +184,9 @@ mops install
 mops test
 ```
 
-`demo/chat` is a chat canister with one-to-one and group conversations.
+`demo/chat` is a small chat canister with one-to-one and group conversations,
+to show the calls. The full example is the Rust one, deployed as the
+[notification chat](https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net) for anyone to
+try: channels, presence, read positions and its own service worker, with the
+same calls into the library as from Motoko. Its code is in
+[`rust/examples/chat`](../rust/examples/chat).
