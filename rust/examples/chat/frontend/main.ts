@@ -477,6 +477,59 @@ const stateBox = (
   return box;
 };
 
+// ===== Taps =====
+
+/** Further than this, in pixels, a finger is no longer tapping. */
+const TAP_SLOP = 10;
+/** Longer than this, in milliseconds, a press is no longer a tap. */
+const TAP_MS = 600;
+/** When a touch tap last acted, to ignore the click that may follow it. */
+let touchTapAt = -Infinity;
+
+/**
+ * Calls `act` when `element` is tapped: on its click from a mouse or the
+ * keyboard, and on the lift of a finger that went down on it and barely
+ * moved. Chrome gives the first tap after a swipe its pointer events but no
+ * click (that tap only stops the swipe's fling), so a touch does not wait
+ * for one; the click that does follow a touch tap is cancelled, and ignored.
+ */
+const onTap = (element: HTMLElement, act: () => void) => {
+  let down: { pointer: number; x: number; y: number; at: number } | undefined;
+  element.addEventListener("pointerdown", (event) => {
+    down =
+      event.pointerType === "mouse"
+        ? undefined
+        : {
+            pointer: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            at: event.timeStamp,
+          };
+  });
+  element.addEventListener("pointercancel", () => {
+    down = undefined;
+  });
+  element.addEventListener("pointerup", (event) => {
+    const start = down;
+    down = undefined;
+    if (
+      start === undefined ||
+      event.pointerId !== start.pointer ||
+      Math.hypot(event.clientX - start.x, event.clientY - start.y) > TAP_SLOP ||
+      event.timeStamp - start.at > TAP_MS
+    ) {
+      return;
+    }
+    touchTapAt = event.timeStamp;
+    act();
+  });
+  element.addEventListener("click", (event) => {
+    event.preventDefault();
+    if (event.timeStamp - touchTapAt < TAP_MS) return;
+    act();
+  });
+};
+
 // ===== The header, the account menu and the composer =====
 
 const menuOpen = (): boolean => {
@@ -804,9 +857,13 @@ const channelRow = (channel: ChannelSummary): HTMLAnchorElement => {
     row.append(unreadBadge(unread));
     row.setAttribute("aria-label", `${channel.name}, ${unread} unread`);
   }
+  // A modified click opens the link in a new tab or window, as any link.
   row.addEventListener("click", (event) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-    event.preventDefault();
+    if (event.metaKey || event.ctrlKey || event.shiftKey) {
+      event.stopImmediatePropagation();
+    }
+  });
+  onTap(row, () => {
     openChannel(channel.id);
     closeChannels(false);
   });
@@ -1831,7 +1888,7 @@ const renderCreate = () => {
   createBtn.textContent = creating ? "Creating…" : "Create";
 };
 
-createOpenBtn.addEventListener("click", () => {
+onTap(createOpenBtn, () => {
   channelNameEl.value = "";
   createRefusal = "";
   renderCreate();
@@ -1842,6 +1899,8 @@ createCancelBtn.addEventListener("click", () => createDialog.close());
 
 // The backdrop is the dialog itself, outside its form.
 createDialog.addEventListener("click", (event) => {
+  // Not the click that may follow the tap on "+" that opened it.
+  if (event.timeStamp - touchTapAt < TAP_MS) return;
   if (event.target === createDialog) createDialog.close();
 });
 
@@ -2501,6 +2560,16 @@ appEl.addEventListener("pointerdown", (event) => {
   };
 });
 
+// A horizontal drag is the page's: the touch moves under it are cancelled,
+// so the browser starts no scroll, and no fling for the next tap to stop.
+appEl.addEventListener(
+  "touchmove",
+  (event) => {
+    if (drag?.isHorizontal === true && event.cancelable) event.preventDefault();
+  },
+  { passive: false },
+);
+
 appEl.addEventListener("pointermove", (event) => {
   if (drag === undefined || event.pointerId !== drag.pointer) return;
   const dx = event.clientX - drag.x;
@@ -2666,6 +2735,17 @@ railPopover(notifyMenu, railNotifyBtn, MENU_WIDTH, (open) => {
   if (open) void refreshDevice();
 });
 railPopover(statsMenu, railStatsBtn, STATS_MENU_WIDTH, showStats);
+
+// The rail's buttons open their menus on a tap too; each still names its
+// menu with popovertarget, which keeps a tap on it from light-dismissing it.
+for (const [button, menu] of [
+  [railNotifyBtn, notifyMenu],
+  [railStatsBtn, statsMenu],
+  [accountBtn, menuEl],
+  [channelMenuBtn, channelMenu],
+] as const) {
+  onTap(button, () => menu.togglePopover());
+}
 
 client.subscribe(render);
 
