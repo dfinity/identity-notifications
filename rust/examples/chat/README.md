@@ -183,8 +183,9 @@ itself, which is how Internet Identity learns it may send for that origin.
 ### Pointing at another Internet Identity
 
 The canister sends through the Internet Identity in `notification_sender`,
-and the page signs in with the one `.env` names (`VITE_II_URL`, its authorize
-URL, and `VITE_II_CANISTER_ID`), which Vite reads at build time. Both name the
+and the page and its service worker sign in with the one `.env` beside this
+README names (`VITE_II_URL`, its authorize URL, and `VITE_II_CANISTER_ID`),
+which Vite reads at build time. Both name the
 staging deployment at `https://beta.id.ai`, as the deployed app does; without
 `.env` the page signs in with mainnet's (`https://id.ai/authorize`,
 `rdmx6-jaaaa-aaaaa-aaadq-cai`). Both halves have to name the same deployment,
