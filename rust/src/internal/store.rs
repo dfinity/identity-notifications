@@ -123,6 +123,15 @@ pub struct Entry {
     /// thing that happens to one and the only stage the app can be sure of.
     #[n(9)]
     pub opened: bool,
+    /// What its content costs toward the capacity ceiling, so planning room
+    /// never reads content back.
+    #[n(10)]
+    pub size: u64,
+    /// The app dismissed it while Internet Identity had it or was being given
+    /// it. A device woken for it leaves it alone, and an answer that does not
+    /// accept it deletes it.
+    #[n(11)]
+    pub dismissed: bool,
 }
 
 /// When the second attempt a refusal earns is made: late enough to leave the
@@ -178,7 +187,7 @@ enum Row {
 
 /// The most a row encodes to: an entry with every number at its widest and the
 /// longest principal, which `the_widest_row_fits_its_bound` measures.
-const ROW_MAX_BYTES: u32 = 75;
+const ROW_MAX_BYTES: u32 = 85;
 
 impl Storable for Row {
     const BOUND: Bound = Bound::Bounded {
@@ -199,10 +208,19 @@ impl Storable for Row {
     }
 }
 
-/// The app's own text, held until a channel pulls it or it expires.
+/// The app's own text, held until a channel pulls it or it expires. Whether
+/// it was dismissed is on its entry, so nothing that sends reads this back.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-#[cbor(transparent)]
-pub struct StoredContent(#[n(0)] pub Content);
+pub struct StoredContent {
+    #[n(0)]
+    pub title: String,
+    #[n(1)]
+    pub body: String,
+    #[n(2)]
+    pub url: Option<String>,
+    #[n(3)]
+    pub metadata: Option<Vec<(String, Value)>>,
+}
 
 /// Unbounded, so the map pages at a kilobyte instead of sizing every node for
 /// the longest text an app might ever send, and text past a page spills into
@@ -389,28 +407,23 @@ impl Store {
         };
 
         let expires_at = notification.expires_at.unwrap_or(default_expiry);
-        let content = Content {
+        let content = StoredContent {
             title: notification.title,
             body: notification.body,
             url: notification.url,
             metadata: notification.metadata,
-            dismissed: false,
         };
         let size = size_of_content(&content);
 
         // Replacing a notification frees what the old one held, so an app that
         // updates one key forever occupies one notification's worth of room.
-        let old_size = self
-            .content
-            .get(&id)
-            .map_or(0, |StoredContent(old)| size_of_content(&old));
+        let old_size = self.entry_of(id).map_or(0, |(_, old)| old.size);
         let victims = self.plan_room(id, old_size, size, capacity_bytes)?;
         for victim in victims {
-            self.unplace(victim);
-            self.release(victim);
+            self.evict(victim);
         }
 
-        self.content.insert(id, StoredContent(content));
+        self.content.insert(id, content);
         self.update_state(|state| {
             state.stored_content_bytes =
                 (state.stored_content_bytes + size).saturating_sub(old_size);
@@ -421,7 +434,7 @@ impl Store {
             // its retry state where it was refused: what this send brings is
             // content, and a window of its own.
             Some(keys::WAITING | keys::PARKED) => {
-                self.rewindow(id, expires_at);
+                self.rewindow(id, expires_at, size);
                 return Some(id);
             }
             // Out with a batch or accepted, so Internet Identity has, or is
@@ -445,6 +458,8 @@ impl Store {
             queued_hour: (now / HOUR) as u32,
             funnel,
             opened: false,
+            size,
+            dismissed: false,
         };
         self.place(entry, keys::WAITING, entry.expires_at);
 
@@ -562,14 +577,14 @@ impl Store {
 
     /// One more attempt, later in the notification's window. Where this was
     /// that attempt, the notification is given up on. One the app dismissed is
-    /// not tried again, and its cancellation is no drop: its content waits
-    /// until it expires.
+    /// not tried again: Internet Identity does not have it, so it is deleted,
+    /// and its cancellation is no drop.
     pub fn park(&mut self, mut entry: Entry, now: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
         }
         if self.is_dismissed(entry.id) {
-            self.hold(entry);
+            self.forget(entry.id);
             return;
         }
         if entry.retried {
@@ -594,22 +609,21 @@ impl Store {
             return;
         }
         self.record_for(&entry, Event::Dropped, 1);
-        self.unplace(entry.id);
-        self.release(entry.id);
+        self.forget(entry.id);
     }
 
     /// Internet Identity asked for this one later, or the application's
     /// configuration refused its batch. Not a refusal of the notification, so
     /// it does not spend the second attempt, and it waits until the retry
     /// time. A retry at or past its expiry could not be made, so it is given
-    /// up on now. One the app dismissed is not tried again: its content waits
-    /// until it expires.
+    /// up on now. One the app dismissed is not tried again: Internet Identity
+    /// does not have it, so it is deleted.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
         }
         if self.is_dismissed(entry.id) {
-            self.hold(entry);
+            self.forget(entry.id);
             return;
         }
         if retry_after >= entry.expires_at {
@@ -620,9 +634,14 @@ impl Store {
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
-    /// Nothing was enqueued; the entry goes back unchanged.
+    /// Nothing was enqueued; the entry goes back unchanged, or, where the app
+    /// dismissed it meanwhile, is deleted.
     pub fn requeue(&mut self, mut entry: Entry, now: u64) {
         if !self.is_out_with_batch(entry.id) {
+            return;
+        }
+        if self.is_dismissed(entry.id) {
+            self.forget(entry.id);
             return;
         }
         entry.due_at = now;
@@ -631,29 +650,22 @@ impl Store {
 
     /// What a batch may no longer be sent: anything past its expiry, which
     /// Internet Identity would refuse, and anything the app has since
-    /// dismissed. Only an expiry counts as a drop; a dismissal is the app
-    /// getting what it asked for.
+    /// dismissed, which is deleted. Only an expiry counts as a drop; a
+    /// dismissal is the app getting what it asked for.
     pub fn sendable(&mut self, batch: Vec<Entry>, now: u64) -> (Vec<Entry>, usize) {
         let mut live = Vec::with_capacity(batch.len());
         let mut expired = 0;
 
         for entry in batch {
             // A dismissal first: one the app cancelled is no drop, whether or
-            // not its window has closed since, and its content waits until it
-            // expires.
+            // not its window has closed since.
             if self.is_dismissed(entry.id) {
-                if entry.expires_at <= now {
-                    self.unplace(entry.id);
-                    self.release(entry.id);
-                } else {
-                    self.hold(entry);
-                }
+                self.forget(entry.id);
             } else if entry.expires_at <= now {
                 // Its window closed with Internet Identity never having taken
                 // it, which is the cohort it came in with losing one.
                 self.record_for(&entry, Event::Dropped, 1);
-                self.unplace(entry.id);
-                self.release(entry.id);
+                self.forget(entry.id);
                 expired += 1;
             } else if self.content.contains_key(&entry.id) {
                 live.push(entry);
@@ -681,23 +693,30 @@ impl Store {
             // Internet Identity held it and no channel ever showed it, which is
             // the delivery pipeline's quietest loss. One the app dismissed was
             // not meant to be shown.
-            if !entry.received && !entry.opened && !self.is_dismissed(entry.id) {
+            if !entry.received && !entry.opened && !entry.dismissed {
                 self.record_for(&entry, Event::Dropped, 1);
             }
-            self.unplace(entry.id);
-            self.release(entry.id);
+            self.forget(entry.id);
         }
     }
 
-    /// The app says this no longer needs anyone's attention. Its content
-    /// stays, marked dismissed, until it expires, whatever state it is in:
-    /// Internet Identity may wake a device for it, and the device that pulls it
-    /// leaves it alone rather than showing it. One not yet sent never is.
+    /// The app says this no longer needs anyone's attention. One Internet
+    /// Identity does not have, waiting or parked, is deleted with its content.
+    /// One it has, or is being given, is marked dismissed: Internet Identity
+    /// may wake a device for it, and the device that pulls it leaves it alone
+    /// rather than showing it. Its content stays until it expires, or, for one
+    /// out with a batch, until an answer that does not accept it.
     pub fn dismiss(&mut self, recipient: Principal, key: &str) {
         let id = ids::keyed(recipient, key);
-        if let Some(StoredContent(mut content)) = self.content.get(&id) {
-            content.dismissed = true;
-            self.content.insert(id, StoredContent(content));
+        let Some((slot, mut entry)) = self.entry_of(id) else {
+            return;
+        };
+        match slot.kind {
+            keys::WAITING | keys::PARKED => self.forget(id),
+            _ => {
+                entry.dismissed = true;
+                self.entries.insert(slot.key(id), Row::Entry(entry));
+            }
         }
     }
 
@@ -745,8 +764,18 @@ impl Store {
     /// What a channel may pull: nothing once the notification has expired,
     /// whether or not a sweep has removed it yet.
     pub fn content_of(&self, id: NotificationId, now: u64) -> Option<Content> {
-        self.live_slot_of(id, now)?;
-        self.content.get(&id).map(|StoredContent(content)| content)
+        let (slot, entry) = self.entry_of(id)?;
+        if slot.expires_at <= now {
+            return None;
+        }
+        let stored = self.content.get(&id)?;
+        Some(Content {
+            title: stored.title,
+            body: stored.body,
+            url: stored.url,
+            metadata: stored.metadata,
+            dismissed: entry.dismissed,
+        })
     }
 
     /// Who this notification is for, for as long as there is one. Its slot
@@ -923,24 +952,23 @@ impl Store {
         }
     }
 
-    /// Carries a fresh window to an entry that is still queued, leaving where it
-    /// stands, when it is due and the lane it was queued in alone.
+    /// Carries the size of its new content, and a fresh window, to an entry
+    /// that is still queued, leaving where it stands, when it is due and the
+    /// lane it was queued in alone.
     ///
     /// An entry that has spent its second attempt keeps the window it was
     /// refused in, so a dormant recipient costs an app one round of refusals
     /// however often it repeats the key. Nothing refused a deferred entry, so a
     /// send that finds one waiting on Internet Identity's own timetable is
     /// given the window it asks for.
-    fn rewindow(&mut self, id: NotificationId, expires_at: u64) {
-        let Some(slot) = self.slot_of(id) else { return };
-        let Some(Row::Entry(mut entry)) = self.entries.get(&slot.key(id)) else {
+    fn rewindow(&mut self, id: NotificationId, expires_at: u64, size: u64) {
+        let Some((slot, mut entry)) = self.entry_of(id) else {
             return;
         };
-        if entry.retried {
-            return;
+        entry.size = size;
+        if !entry.retried {
+            entry.expires_at = expires_at;
         }
-
-        entry.expires_at = expires_at;
         let at = match slot.kind {
             keys::PARKED => entry.due_at,
             _ => entry.expires_at,
@@ -969,16 +997,24 @@ impl Store {
             .is_some_and(|slot| slot.kind == keys::SENDING)
     }
 
-    /// Whether the app dismissed this notification since it was sent.
+    /// Whether the app dismissed this notification since it was sent, as its
+    /// live entry says: a batch carries the entry as it was taken.
     fn is_dismissed(&self, id: NotificationId) -> bool {
-        self.content
-            .get(&id)
-            .is_some_and(|StoredContent(content)| content.dismissed)
+        self.entry_of(id).is_some_and(|(_, entry)| entry.dismissed)
     }
 
     /// Where a notification stands, while it has not expired.
     fn live_slot_of(&self, id: NotificationId, now: u64) -> Option<Slot> {
         self.slot_of(id).filter(|slot| slot.expires_at > now)
+    }
+
+    /// Where a notification stands, and its entry there.
+    fn entry_of(&self, id: NotificationId) -> Option<(Slot, Entry)> {
+        let slot = self.slot_of(id)?;
+        match self.entries.get(&slot.key(id)) {
+            Some(Row::Entry(entry)) => Some((slot, entry)),
+            _ => None,
+        }
     }
 
     fn slot_of(&self, id: NotificationId) -> Option<Slot> {
@@ -990,7 +1026,8 @@ impl Store {
 
     /// Puts an entry in one of the orders and records where it went. An entry
     /// coming back from a batch keeps the receipt and the open a channel
-    /// reported while the batch was being sent.
+    /// reported, and the dismissal the app made, while the batch was being
+    /// sent.
     fn place(&mut self, mut entry: Entry, kind: u8, at: u64) {
         let slot = Slot {
             kind,
@@ -1009,6 +1046,7 @@ impl Store {
                 if old.kind == keys::SENDING {
                     entry.received |= previous.received;
                     entry.opened |= previous.opened;
+                    entry.dismissed |= previous.dismissed;
                 }
             }
         }
@@ -1049,14 +1087,29 @@ impl Store {
         });
     }
 
-    fn release(&mut self, id: NotificationId) {
-        if let Some(StoredContent(content)) = self.content.remove(&id) {
+    /// Takes a notification out of every order it is in, and its content
+    /// with it.
+    fn forget(&mut self, id: NotificationId) {
+        let size = self.entry_of(id).map_or(0, |(_, entry)| entry.size);
+        self.unplace(id);
+        if self.content.remove(&id).is_some() {
             self.update_state(|state| {
-                state.stored_content_bytes = state
-                    .stored_content_bytes
-                    .saturating_sub(size_of_content(&content));
+                state.stored_content_bytes = state.stored_content_bytes.saturating_sub(size);
             });
         }
+    }
+
+    /// Makes room by deleting a notification. One no channel has shown is the
+    /// cohort it came in with losing one, whether Internet Identity took it or
+    /// not, and whether or not the app dismissed it.
+    fn evict(&mut self, id: NotificationId) {
+        let Some((_, entry)) = self.entry_of(id) else {
+            return;
+        };
+        if !entry.received && !entry.opened {
+            self.record_for(&entry, Event::Dropped, 1);
+        }
+        self.forget(id);
     }
 
     /// What to evict so `size` bytes of new content fit, in place of the
@@ -1095,10 +1148,7 @@ impl Store {
             if id == replaced {
                 continue;
             }
-            freed += self
-                .content
-                .get(&id)
-                .map_or(0, |StoredContent(content)| size_of_content(&content));
+            freed += self.entry_of(id).map_or(0, |(_, entry)| entry.size);
             victims.push(id);
         }
 
@@ -1130,7 +1180,7 @@ pub fn lane_of(urgency: Option<crate::types::Urgency>) -> usize {
     }
 }
 
-fn size_of_content(content: &Content) -> u64 {
+fn size_of_content(content: &StoredContent) -> u64 {
     (content.title.len()
         + content.body.len()
         + content.url.as_ref().map_or(0, String::len)
@@ -1293,6 +1343,8 @@ mod tests {
             queued_hour: u32::MAX,
             funnel: u16::MAX,
             opened: true,
+            size: u64::MAX,
+            dismissed: true,
         });
         let widest_slot = Row::Slot(Slot {
             kind: u8::MAX,
@@ -1306,67 +1358,61 @@ mod tests {
         assert!(widest_slot.to_bytes().len() <= ROW_MAX_BYTES as usize);
     }
 
-    fn round_trip(content: Content) {
-        let stored = StoredContent(content);
+    fn round_trip(stored: StoredContent) {
         let bytes = stored.to_bytes();
         assert_eq!(StoredContent::from_bytes(bytes), stored);
     }
 
     #[test]
     fn content_round_trips() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "New message".into(),
             body: "See you at six".into(),
             url: Some("/chats/7".into()),
             metadata: None,
-            dismissed: false,
         });
     }
 
     #[test]
     fn content_round_trips_without_a_url() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "New message".into(),
             body: "See you at six".into(),
             url: None,
             metadata: None,
-            dismissed: false,
         });
     }
 
     #[test]
     fn an_empty_url_is_not_a_missing_one() {
-        let empty = StoredContent(Content {
+        let empty = StoredContent {
             title: String::new(),
             body: String::new(),
             url: Some(String::new()),
             metadata: None,
-            dismissed: false,
-        });
-        let missing = StoredContent(Content {
+        };
+        let missing = StoredContent {
             title: String::new(),
             body: String::new(),
             url: None,
             metadata: None,
-            dismissed: false,
-        });
+        };
 
         assert_ne!(empty.to_bytes(), missing.to_bytes());
         assert_eq!(
-            StoredContent::from_bytes(empty.to_bytes()).0.url,
+            StoredContent::from_bytes(empty.to_bytes()).url,
             Some(String::new())
         );
-        assert_eq!(StoredContent::from_bytes(missing.to_bytes()).0.url, None);
+        assert_eq!(StoredContent::from_bytes(missing.to_bytes()).url, None);
     }
 
     #[test]
     fn content_round_trips_its_metadata() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "New message".into(),
             body: "See you at six".into(),
             url: Some("/chats/7".into()),
             metadata: Some(every_kind_of_value()),
-            dismissed: false,
         });
     }
 
@@ -1389,79 +1435,65 @@ mod tests {
 
     #[test]
     fn content_round_trips_metadata_without_a_url() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "New message".into(),
             body: "See you at six".into(),
             url: None,
             metadata: Some(vec![("from".into(), Value::Text("alice".into()))]),
-            dismissed: false,
         });
     }
 
     #[test]
     fn empty_metadata_is_not_missing_metadata() {
-        let content = |metadata| {
-            StoredContent(Content {
-                title: String::new(),
-                body: String::new(),
-                url: None,
-                metadata,
-                dismissed: false,
-            })
+        let content = |metadata| StoredContent {
+            title: String::new(),
+            body: String::new(),
+            url: None,
+            metadata,
         };
 
         assert_eq!(
-            StoredContent::from_bytes(content(Some(Vec::new())).to_bytes())
-                .0
-                .metadata,
+            StoredContent::from_bytes(content(Some(Vec::new())).to_bytes()).metadata,
             Some(Vec::new())
         );
         assert_eq!(
-            StoredContent::from_bytes(content(None).to_bytes())
-                .0
-                .metadata,
+            StoredContent::from_bytes(content(None).to_bytes()).metadata,
             None
         );
     }
 
     #[test]
     fn content_round_trips_text_that_is_not_ascii() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "Diner om zes? 🍝".into(),
             body: "Ja — tot dan".into(),
             url: Some("/chats/zes?q=één".into()),
             metadata: None,
-            dismissed: false,
         });
     }
 
     #[test]
     fn content_round_trips_past_a_page() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "x".repeat(4_096),
             body: "y".repeat(16_384),
             url: Some("z".repeat(1_024)),
             metadata: None,
-            dismissed: false,
         });
     }
 
     #[test]
     fn content_costs_its_own_length() {
-        let stored = StoredContent(Content {
+        let stored = StoredContent {
             title: "ab".into(),
             body: "cde".into(),
             url: Some("f".into()),
             metadata: None,
-            dismissed: false,
-        });
+        };
 
-        // A byte for the array of five fields, a byte ahead of each text, the
-        // text itself, and a byte each for no metadata and not dismissed.
-        assert_eq!(
-            stored.to_bytes().len(),
-            1 + (1 + 2) + (1 + 3) + (1 + 1) + 1 + 1
-        );
+        // A byte for the array of fields, a byte ahead of each text and the
+        // text itself. No metadata, the last field, costs nothing.
+        assert_eq!(stored.to_bytes().len(), 1 + (1 + 2) + (1 + 3) + (1 + 1));
     }
 
     const HOUR: u64 = 3_600_000_000_000;
@@ -2140,23 +2172,60 @@ mod tests {
     }
 
     #[test]
-    fn a_dismissed_notification_is_never_sent_and_keeps_its_content_until_it_expires() {
+    fn a_dismissed_notification_not_yet_sent_is_deleted() {
         let mut store = store();
         let id = store
             .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
             .unwrap();
         store.dismiss(alice(), "k");
 
-        let batch = store.take(10);
-        let (live, expired) = store.sendable(batch, 0);
-        assert!(live.is_empty());
-        assert_eq!(expired, 0, "a dismissal is not a delivery failure");
-        assert_eq!(store.backlog(), 0, "nothing left to send");
-        assert!(store.content_of(id, 0).unwrap().dismissed);
+        assert!(!store.holds(id), "entry and content go");
+        assert!(store.recipient_of(id).is_none(), "and its slot");
+        assert!(store.take(10).is_empty(), "never sent");
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(store.stored_content_bytes(), 0);
+        assert_eq!(dropped(&store), 0, "a dismissal is not a delivery failure");
+    }
 
-        store.sweep(HOUR);
-        assert!(!store.holds(id), "gone once it expires");
+    #[test]
+    fn a_dismissed_parked_notification_is_deleted() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10).pop().unwrap();
+        store.park(first, 0);
+
+        store.dismiss(alice(), "k");
+
+        assert!(!store.holds(id));
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(store.next_due(), None, "nothing to wake for");
         assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_notification_dismissed_while_out_with_a_batch_is_deleted_when_not_accepted() {
+        for answer in ["deferred", "refused", "too many"] {
+            let mut store = store();
+            let id = store
+                .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+                .unwrap();
+            let entry = store.take(10).pop().unwrap();
+
+            store.dismiss(alice(), "k");
+            assert!(store.holds(id), "{answer}: kept until the answer");
+            match answer {
+                "deferred" => store.defer(entry, MINUTE),
+                "refused" => store.park(entry, 0),
+                _ => store.requeue(entry, 0),
+            }
+
+            assert!(!store.holds(id), "{answer}: deleted");
+            assert_eq!(store.backlog(), 0, "{answer}");
+            assert_eq!(store.stored_content_bytes(), 0, "{answer}");
+            assert_eq!(dropped(&store), 0, "{answer}");
+        }
     }
 
     #[test]
@@ -2211,7 +2280,7 @@ mod tests {
         assert_eq!(reopened.backlog(), 1, "the outbox survives");
         assert_eq!(
             reopened.stored_content_bytes(),
-            size_of_content(&reopened.content_of(id, 0).unwrap()),
+            size_of_content(&reopened.content.get(&id).unwrap()),
             "and what it holds"
         );
         assert_eq!(reopened.hours().len(), 1, "metrics survive");
@@ -2540,24 +2609,6 @@ mod tests {
     }
 
     #[test]
-    fn content_round_trips_a_dismissal_with_and_without_metadata() {
-        round_trip(Content {
-            title: "New message".into(),
-            body: "See you at six".into(),
-            url: None,
-            metadata: None,
-            dismissed: true,
-        });
-        round_trip(Content {
-            title: "New message".into(),
-            body: "See you at six".into(),
-            url: Some("/chats/7".into()),
-            metadata: Some(vec![("from".into(), Value::Text("alice".into()))]),
-            dismissed: true,
-        });
-    }
-
-    #[test]
     fn a_dismissed_notification_internet_identity_took_stays_readable_as_dismissed() {
         let mut store = store();
         let id = store
@@ -2586,25 +2637,6 @@ mod tests {
         store.settle(&batch[0]);
 
         assert!(store.content_of(id, 0).unwrap().dismissed);
-    }
-
-    #[test]
-    fn a_dismissed_notification_waiting_for_its_second_attempt_is_never_sent() {
-        let mut store = store();
-        let id = store
-            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
-            .unwrap();
-        let batch = store.take(10);
-        store.dismiss(alice(), "k");
-        store.park(batch[0], 0);
-
-        store.promote(HOUR);
-        let retry = store.take(10);
-        let (live, expired) = store.sendable(retry, MINUTE);
-
-        assert!(live.is_empty());
-        assert_eq!(expired, 0, "a dismissal is not a delivery failure");
-        assert!(store.holds(id), "kept, dismissed, until it expires");
     }
 
     #[test]
@@ -2676,8 +2708,9 @@ mod tests {
         store.park(second, 30 * HOUR - 1);
 
         assert_eq!(store.backlog(), 1, "only the other one is still to send");
-        assert!(store.content_of(id, 0).unwrap().dismissed);
+        assert!(!store.holds(id), "refused and dismissed, so deleted");
         assert_eq!(dropped(&store), 0);
+        assert_eq!(accepted(&store), 0);
     }
 
     #[test]
@@ -2780,5 +2813,65 @@ mod tests {
         store.add(alice(), note("y", Some("k"), None), HOUR, ROOMY, 0);
 
         assert!(!store.content_of(id, 0).unwrap().dismissed);
+    }
+
+    #[test]
+    fn evicting_an_accepted_notification_no_channel_showed_counts_a_drop() {
+        let mut store = store();
+        let capacity = 132;
+        let unseen = store
+            .add(alice(), sized("unseen", 66), HOUR, capacity, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.record_for(&batch, Event::Accepted, 1);
+        store.settle(&batch);
+        store.dismiss(alice(), "unseen");
+        let shown = store
+            .add(alice(), sized("shown", 66), 2 * HOUR, capacity, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+        assert!(store.mark_received(shown, 0));
+
+        store
+            .add(alice(), sized("new", 66), 3 * HOUR, capacity, HOUR / 2)
+            .expect("room is made for it");
+        assert!(!store.holds(unseen), "the soonest to expire goes first");
+        assert_eq!(dropped(&store), 1, "dismissed or not, nothing showed it");
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+
+        store
+            .add(alice(), sized("newer", 66), HOUR, capacity, HOUR / 2)
+            .expect("room is made for it");
+        assert!(!store.holds(shown));
+        assert_eq!(dropped(&store), 1, "a channel showed this one");
+    }
+
+    #[test]
+    fn evicting_a_waiting_notification_counts_a_drop_in_its_own_hour() {
+        let mut store = store();
+        let capacity = 132;
+        store.add(alice(), sized("old", 66), HOUR, capacity, 0);
+        store.add(alice(), sized("older", 66), HOUR, capacity, 0);
+
+        store
+            .add(alice(), sized("new", 66), 3 * HOUR, capacity, 2 * HOUR - 1)
+            .expect("room is made for it");
+
+        let hours = store.hours();
+        assert_eq!(hours.len(), 1, "counted where it came in");
+        assert_eq!(hours[0].start, 0);
+        assert_eq!(hours[0].counts.dropped, 1);
+    }
+
+    #[test]
+    fn planning_room_reads_the_size_from_the_entry() {
+        let mut store = store();
+        let id = store.add(alice(), sized("k", 90), HOUR, ROOMY, 0).unwrap();
+        store.add(alice(), sized("k", 70), HOUR, ROOMY, 0);
+
+        assert_eq!(store.entry_of(id).map(|(_, entry)| entry.size), Some(70));
+        assert_eq!(store.stored_content_bytes(), 70);
     }
 }

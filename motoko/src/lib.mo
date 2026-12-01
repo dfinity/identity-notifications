@@ -106,7 +106,10 @@ mixin<system>(state : State.State) {
           );
           switch added {
             case null countAsk(hour, notification.funnel, #dropped);
-            case (?_) arm<system>()
+            case (?{ lost }) {
+              for (entry in lost.values()) Flush.count(state.pipeline, entry, #dropped);
+              arm<system>()
+            }
           }
         }
       }
@@ -120,10 +123,10 @@ mixin<system>(state : State.State) {
       senderOverride := sender
     };
 
-    /// This notification no longer needs anyone's attention. One not yet sent
-    /// never is. Its content stays readable, marked `dismissed`, until it
-    /// expires, so a device woken for it leaves it alone instead of showing a
-    /// stand-in.
+    /// This notification no longer needs anyone's attention. One Internet
+    /// Identity does not have yet is deleted. One it has stays readable, marked
+    /// `dismissed`, until it expires, so a device woken for it leaves it alone
+    /// instead of showing a stand-in.
     public func dismiss(recipient : Principal, key : Text) {
       state.outbox.dismiss(recipient, key)
     };

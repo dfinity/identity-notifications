@@ -326,7 +326,7 @@ do {
   assert shed > 0;
 
   switch urgent {
-    case (?id) switch (w.outbox.contentOf(id, 0)) {
+    case (?{ id }) switch (w.outbox.contentOf(id, 0)) {
       case (?_) {};
       case null assert false
     };

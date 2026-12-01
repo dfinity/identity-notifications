@@ -49,6 +49,13 @@
   and a replaced notification's old size is counted once. A backlog parked by
   a refused configuration no longer keeps an urgent notification out, and
   accepted content no longer refuses every send until it expires.
+* A notification evicted to make room before any channel showed it is counted
+  as dropped in the hour it was sent, whether or not Internet Identity had
+  taken it.
+* `dismiss` deletes a notification Internet Identity does not have yet, waiting
+  to be sent or for a later attempt, content included. One it has stays,
+  marked dismissed, until it expires. One out with a batch is deleted when
+  Internet Identity does not accept it, and kept marked dismissed when it does.
 * A notification Internet Identity asks to retry at or past its expiry is
   dropped at once, and counted as dropped, rather than parked for a retry it
   could not make.
