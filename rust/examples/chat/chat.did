@@ -94,15 +94,14 @@ service : () -> {
   // A month of hourly buckets in one reply — some 30KB, so a dashboard takes the
   // lot and slices it client-side.
   delivery_metrics : () -> (Metrics) query;
+  // The page calls this every 5 seconds while the conversation is open, the
+  // page is visible and focused, and there was real input in the last 60
+  // seconds, so the canister knows who is looking at which conversation. Focus
+  // alone would let a page nobody sits at silence every other device.
+  looking_at : (text) -> ();
   // Read state is a marker: it moves forward as they read and back when they
   // mark something unread again. The notification is stale only once nothing in
   // the conversation is unread.
-  // 
-  // The page also calls this every 5 seconds, even with nothing new to read,
-  // while the conversation is open, the page is visible and focused, and there
-  // was real input in the last 60 seconds, so the canister knows who is looking
-  // at which conversation. Focus alone would let a page nobody sits at silence
-  // every other device.
   mark_read : (text, nat64) -> ();
   messages : (text) -> (vec Message) query;
   send_direct : (principal, text) -> ();

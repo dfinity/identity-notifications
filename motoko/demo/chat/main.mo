@@ -27,7 +27,7 @@ actor {
 
   let conversations = Map.empty<Text, Conversation>();
   let readUpTo = Map.empty<Principal, Map.Map<Text, Time.Time>>();
-  let readAt = Map.empty<Principal, Map.Map<Text, Time.Time>>();
+  let lookedAt = Map.empty<Principal, Map.Map<Text, Time.Time>>();
 
   /// Someone whose page reported this conversation this recently is looking
   /// at it, so a new message there needs no notification; other conversations
@@ -101,15 +101,8 @@ actor {
   /// Read state is a marker: it moves forward as they read and back when they
   /// mark something unread again. The notification is stale only once nothing
   /// in the conversation is unread.
-  ///
-  /// The page also calls this every 5 seconds, even with nothing new to read,
-  /// while the conversation is open, the page is visible and focused, and
-  /// there was real input in the last 60 seconds, so the canister knows who is
-  /// looking at which conversation. Focus alone would let a page nobody sits
-  /// at silence every other device.
   public shared ({ caller }) func markRead(id : Text, upTo : Time.Time) : async () {
     memberEntries(readUpTo, caller).add(Text.compare, id, upTo);
-    memberEntries(readAt, caller).add(Text.compare, id, Time.now());
 
     switch (conversations.get(Text.compare, id)) {
       case (?conversation) switch (conversation.messages.last()) {
@@ -120,8 +113,16 @@ actor {
     }
   };
 
+  /// The page calls this every 5 seconds while the conversation is open, the
+  /// page is visible and focused, and there was real input in the last 60
+  /// seconds, so the canister knows who is looking at which conversation.
+  /// Focus alone would let a page nobody sits at silence every other device.
+  public shared ({ caller }) func lookingAt(id : Text) : async () {
+    memberEntries(lookedAt, caller).add(Text.compare, id, Time.now())
+  };
+
   func isLooking(member : Principal, id : Text, now : Time.Time) : Bool {
-    switch (readAt.get(Principal.compare, member)) {
+    switch (lookedAt.get(Principal.compare, member)) {
       case (?mine) switch (mine.get(Text.compare, id)) {
         case (?at) now - at < lookingWindow;
         case null false

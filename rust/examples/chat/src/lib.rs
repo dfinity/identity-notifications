@@ -19,7 +19,7 @@ type Memory = VirtualMemory<DefaultMemoryImpl>;
 /// below.
 const CHATS_MEMORY: MemoryId = MemoryId::new(0);
 const READ_MEMORY: MemoryId = MemoryId::new(1);
-const READ_AT_MEMORY: MemoryId = MemoryId::new(2);
+const LOOKED_AT_MEMORY: MemoryId = MemoryId::new(2);
 
 /// Someone whose page reported this conversation this recently is looking at
 /// it, so a new message there needs no notification; other conversations still
@@ -71,8 +71,8 @@ thread_local! {
         StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(READ_MEMORY))),
     );
 
-    static READ_AT: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
-        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(READ_AT_MEMORY))),
+    static LOOKED_AT: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(LOOKED_AT_MEMORY))),
     );
 }
 
@@ -148,8 +148,8 @@ fn post(id: &str, from: Principal, text: String) {
 
     let now = time();
     let is_looking = |member: &Principal| {
-        READ_AT
-            .with_borrow(|read_at| read_at.get(&format!("{member}|{id}")))
+        LOOKED_AT
+            .with_borrow(|looked_at| looked_at.get(&format!("{member}|{id}")))
             .is_some_and(|at| now.saturating_sub(at) < LOOKING_WINDOW_NANOS)
     };
 
@@ -175,17 +175,10 @@ fn post(id: &str, from: Principal, text: String) {
 /// Read state is a marker: it moves forward as they read and back when they
 /// mark something unread again. The notification is stale only once nothing in
 /// the conversation is unread.
-///
-/// The page also calls this every 5 seconds, even with nothing new to read,
-/// while the conversation is open, the page is visible and focused, and there
-/// was real input in the last 60 seconds, so the canister knows who is looking
-/// at which conversation. Focus alone would let a page nobody sits at silence
-/// every other device.
 #[update]
 fn mark_read(id: String, up_to: u64) {
     let caller = msg_caller();
     READ.with_borrow_mut(|read| read.insert(format!("{caller}|{id}"), up_to));
-    READ_AT.with_borrow_mut(|read_at| read_at.insert(format!("{caller}|{id}"), time()));
 
     let newest = CHATS.with_borrow(|chats| {
         chats
@@ -196,6 +189,16 @@ fn mark_read(id: String, up_to: u64) {
     if newest.is_some_and(|newest| up_to >= newest) {
         notifications::dismiss(caller, &id);
     }
+}
+
+/// The page calls this every 5 seconds while the conversation is open, the
+/// page is visible and focused, and there was real input in the last 60
+/// seconds, so the canister knows who is looking at which conversation. Focus
+/// alone would let a page nobody sits at silence every other device.
+#[update]
+fn looking_at(id: String) {
+    let caller = msg_caller();
+    LOOKED_AT.with_borrow_mut(|looked_at| looked_at.insert(format!("{caller}|{id}"), time()));
 }
 
 #[query]
