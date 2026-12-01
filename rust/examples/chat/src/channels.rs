@@ -519,6 +519,42 @@ mod tests {
     }
 
     #[test]
+    fn reading_one_channel_leaves_another_unread() {
+        let mut channels = Channels::new(0);
+        channels.join(MAIN, member(1), 0).unwrap();
+        channels.join(MAIN, member(2), 0).unwrap();
+        let side = channels.create("side", member(2), 0).unwrap();
+        channels.join(side, member(1), 0).unwrap();
+        channels.post(MAIN, member(2), "in main", 10).unwrap();
+        channels.post(side, member(2), "in side", 20).unwrap();
+
+        assert_eq!(channels.read(side, member(1), 20), Some(0));
+
+        let unread = |id| channels.get(id).map(|channel| channel.unread_by(member(1)));
+        assert_eq!(unread(side), Some(0));
+        assert_eq!(unread(MAIN), Some(1), "reading side leaves main unread");
+        assert_eq!(
+            channels
+                .get(MAIN)
+                .and_then(|main| main.member(member(1)))
+                .map(|member| member.read_up_to),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn reading_up_to_the_newest_message_leaves_nothing_unread() {
+        let mut channels = Channels::new(0);
+        channels.join(MAIN, member(1), 0).unwrap();
+        channels.join(MAIN, member(2), 0).unwrap();
+        channels.post(MAIN, member(2), "a", 10).unwrap();
+        let newest = channels.post(MAIN, member(2), "b", 11).unwrap().message.at;
+
+        assert_eq!(channels.read(MAIN, member(1), newest - 1), Some(1));
+        assert_eq!(channels.read(MAIN, member(1), newest), Some(0));
+    }
+
+    #[test]
     fn a_day_deletes_channels_and_main_messages_but_not_main() {
         let mut channels = Channels::new(0);
         channels.join(MAIN, member(1), 0).unwrap();

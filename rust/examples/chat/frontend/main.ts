@@ -728,6 +728,42 @@ const drawMembers = (shown: ChannelView) => {
 
 // ===== Channels =====
 
+/**
+ * How far this page has marked each channel read. A list of channels read
+ * before a mark landed still counts what it marked, and would until the next
+ * read; the canister keeps the same positions, so these only ever catch it up.
+ */
+const readMarks = new Map<ChannelId, bigint>();
+
+/**
+ * A channel's unread count as the list shows it: none where this page has
+ * read up to its newest message, else what the canister counted.
+ */
+const unreadOf = (channel: ChannelSummary): bigint => {
+  const newest = channel.newest_at[0];
+  const read = readMarks.get(channel.id) ?? 0n;
+  return newest !== undefined && read >= newest ? 0n : channel.unread;
+};
+
+/**
+ * Records a mark the canister took: in the list of channels and the channel
+ * as this page keeps them, and in what it caches for the next visit, so a
+ * reload does not count again what was read.
+ */
+const recordRead = (id: ChannelId, upTo: bigint) => {
+  if (upTo <= (readMarks.get(id) ?? 0n)) return;
+  readMarks.set(id, upTo);
+  const seen = views.get(id);
+  if (seen !== undefined && upTo > seen.read_up_to) {
+    views.set(id, { ...seen, read_up_to: upTo });
+    if (view?.id === id) view = views.get(id);
+  }
+  channelList = channelList?.map((channel) =>
+    channel.id === id ? { ...channel, unread: unreadOf(channel) } : channel,
+  );
+  cache();
+};
+
 /** The open channel's name, from whichever read of it came last. */
 const channelName = (): string =>
   view?.id === current
@@ -753,7 +789,7 @@ const channelRow = (channel: ChannelSummary): HTMLAnchorElement => {
   const unread =
     channel.id === current && view?.id === current
       ? BigInt(openUnread())
-      : channel.unread;
+      : unreadOf(channel);
   if (unread > 0n) row.classList.add("has-unread");
   const hash = document.createElement("span");
   hash.className = "hash";
@@ -799,7 +835,7 @@ const drawChannels = () => {
     channelList
       .map(
         (channel) =>
-          `${channel.id}:${channel.name}:${channel.is_member}:${channel.unread}:${channel.member_count}`,
+          `${channel.id}:${channel.name}:${channel.is_member}:${unreadOf(channel)}:${channel.member_count}`,
       )
       .join(","),
   ].join("|");
@@ -817,7 +853,7 @@ const drawChannels = () => {
   );
   channelListEl.removeAttribute("aria-busy");
   const unread = channelList.some(
-    (channel) => channel.id !== current && channel.unread > 0n,
+    (channel) => channel.id !== current && unreadOf(channel) > 0n,
   );
   channelsDot.hidden = !unread;
 };
@@ -1211,11 +1247,13 @@ const drawCached = () => {
   if (open?.id === current) {
     view = open;
     joined = isMemberOf(open);
+    markedAt = open.read_up_to;
     names = new Map(open.names.map(([who, name]) => [who.toText(), name]));
   }
   drawChannels();
   draw();
   render();
+  renderUnread();
 };
 
 /**
@@ -2112,7 +2150,8 @@ offerDismissBtn.addEventListener("click", () => {
  * marked.
  */
 let markedAt = 0n;
-let marking = false;
+/** The channels with a mark in flight, one at a time each. */
+const marking = new Set<ChannelId>();
 
 /** The actor for the signed-in identity, made again when that changes. */
 let signed: { who: string; chat: Promise<ChatService> } | undefined;
@@ -2143,7 +2182,7 @@ const openUnread = (): number => {
 const renderUnread = () => {
   const elsewhere = (channelList ?? [])
     .filter((channel) => channel.id !== current)
-    .reduce((sum, channel) => sum + Number(channel.unread), 0);
+    .reduce((sum, channel) => sum + Number(unreadOf(channel)), 0);
   const count = client.isAuthenticated() ? openUnread() + elsewhere : 0;
   drawChannels();
   document.title = count > 0 ? `(${count}) ${TITLE}` : TITLE;
@@ -2167,10 +2206,10 @@ const isAtPage = (): boolean =>
  */
 const markRead = () => {
   if (
-    marking ||
+    view === undefined ||
+    marking.has(view.id) ||
     !joined ||
     !pinned ||
-    view === undefined ||
     view.id !== current ||
     !isAtPage() ||
     !client.isAuthenticated()
@@ -2184,16 +2223,17 @@ const markRead = () => {
   );
   if (newest === undefined || newest <= markedAt) return;
   const channel = view.id;
-  marking = true;
+  marking.add(channel);
   void signedActor()
     .then((chat) => chat.mark_read(channel, [newest]))
     .then(() => {
       if (channel === current && newest > markedAt) markedAt = newest;
+      recordRead(channel, newest);
       renderUnread();
     })
     .catch(() => undefined)
     .finally(() => {
-      marking = false;
+      marking.delete(channel);
     });
 };
 
