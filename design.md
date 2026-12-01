@@ -11,11 +11,15 @@ both:
 
 - **Through Internet Identity's service worker.** The default. Internet
   Identity's own worker fetches the content and shows it under the app's name.
-- **Through the app's own service worker.** An installed web app that subscribed
-  with `@icp-sdk/auth` gets its own wake-ups, fetches the content as the
-  signed-in user, and shows it its own way. The chat app is the example: it
-  draws the sender's avatar from the notification's metadata, and replies
-  inline from the notification.
+- **Through the app's own service worker.** Where the app subscribed its own
+  worker on a browser with `@icp-sdk/auth` (an installed web app, or a browser
+  tab), that worker gets the wake-ups, fetches the content as the signed-in
+  user, and shows it its own way.
+
+The examples use a made-up chat app, an illustration rather than any real app.
+Its own calls, such as `send` and `mark_read`, are illustrative. Its worker
+draws the sender's avatar from the notification's metadata, and replies inline
+from the notification.
 
 ## Parties
 
@@ -26,8 +30,8 @@ both:
 | Internet Identity | The II canister. It checks that the app may send, finds the recipient's devices, and sends each one a wake-up. |
 | App origin | The app's frontend origin. Its `/.well-known/ii-notification-senders` names the canisters that may send for it. |
 | Push service | The browser vendor's Web Push endpoint that a device's subscription names. It only ever carries an encrypted wake-up. |
-| II service worker | Internet Identity's worker on the device, for every browser without an installed web app of its own. |
-| App service worker | The installed web app's own worker, using `@icp-sdk/auth`. |
+| II service worker | Internet Identity's worker on the device, for every browser where the app did not subscribe its own. |
+| App service worker | The app's own worker, where the app subscribed it on this browser with `@icp-sdk/auth`: an installed web app, or a browser tab. |
 
 ## Reading the diagrams
 
@@ -88,7 +92,7 @@ The content never travels through Internet Identity or the push service.
 
 The app calls `send` and returns at once. The library stores the content,
 collects sends for two seconds, and hands Internet Identity one batch of ids.
-The examples follow the chat app: Alice writes in a room, and Bob is notified.
+In the made-up chat app, Alice writes in a room, and Bob is notified.
 
 ```mermaid
 sequenceDiagram
@@ -135,8 +139,11 @@ sequenceDiagram
 
 What each side keeps:
 
-- **The library** keeps the content of every notification until it expires, so
-  any device woken for it can still fetch it. A send under a `key` replaces the
+- **The library** keeps a notification's content until it expires, so a device
+  woken for it can still fetch it, unless the notification is dropped first:
+  after its final refused attempt, when Internet Identity would only retry
+  after it expires, or when the outbox needs the room (the least urgent and
+  soonest to expire first, accepted ones last). A send under a `key` replaces the
   earlier one with that key. `dismiss` takes a notification back. The ones
   still queued are not sent, and a device woken for one already sent finds it
   marked `dismissed` and leaves it alone, whichever worker fetched it.
@@ -148,7 +155,7 @@ What each side keeps:
 Internet Identity works through its backlog on a timer, most urgent first. For
 each of the recipient's browsers that allows the app to notify it, it puts an
 entry in that browser's inbox and posts a wake-up to the push service the
-browser subscribed with. Where the app's installed web app subscribed on that
+browser subscribed with. Where the app subscribed its own worker on that
 browser, the wake-up goes to the app's worker instead of Internet Identity's.
 
 ```mermaid
@@ -165,7 +172,7 @@ sequenceDiagram
     II->>II: bob's principal for this origin, to his identity,<br/>to its browsers that allow the app
     loop each of those browsers
         II->>II: inbox entry { inbox_notification_id,<br/>canister_id, id, origin, account, expires_at }
-        alt the app's installed web app subscribed on this browser
+        alt the app subscribed its own worker on this browser
             rect rgba(249,115,22,0.16)
                 II-)Push: POST to the app's subscription<br/>VAPID, TTL, Urgency headers<br/>body: encrypted { inbox_notification_id }
                 Push-)AppSW: push event
@@ -215,7 +222,7 @@ sequenceDiagram
         end
         rect rgba(34,197,94,0.16)
             SW->>App: _internet_identity_notification_content(id)<br/>with sender_info and its signature
-            App->>App: II signed it, for this app's origin,<br/>and its account is the recipient
+            App->>App: II signed it, for the app's derivation origin,<br/>or its frontend origin where none is set,<br/>and its account is the recipient
             App-->>SW: { title, body, url, metadata, dismissed },<br/>or null once it expired
         end
     and the other app notifications on screen: four calls at a time, for two seconds
@@ -257,10 +264,13 @@ sequenceDiagram
 
 Notes:
 
-- The pull delegation can read notifications and nothing else. Its principal is
+- The pull delegation can read the account's notifications from this app and
+  report them received and opened, and nothing else. Its principal is
   derived from the account's seed but is not the account's principal. The app
   reads the account from `sender_info`, which the IC checks against its
   signature before the call runs. The caller principal carries no authority.
+- The app compares that origin in Internet Identity's spelling, which writes
+  `icp0.io` and `icp.net` gateway origins as `ic0.app`.
 - The sender's name and icon come from the app origin's published metadata, and
   lead the title, so an app cannot pose as another in its own text.
 - Internet Identity's worker gets the metadata with the rest of the content,
@@ -285,14 +295,15 @@ Notes:
   shown again, silently, under its own tag, and an expired one gets the
   placeholder.
 
-## 4. Showing it through the app's own service worker: the chat app
+## 4. Showing it through the app's own service worker
 
-An installed web app subscribes its own worker through `@icp-sdk/auth`
-(`subscribeToNotifications`). The worker fetches the content as the signed-in
-user, which the library allows because the caller is the recipient. It can then
-show the notification its own way.
+An app subscribes its own worker through `@icp-sdk/auth`
+(`subscribeToNotifications`), from an installed web app or a browser tab. The
+worker fetches the content as the signed-in user, which the library allows
+because the caller is the recipient. It can then show the notification its own
+way.
 
-The chat app sends the message's author as metadata,
+The made-up chat app sends the message's author as metadata,
 `[("sender", Text(principal))]`. Its worker draws that author's avatar as the
 notification's icon, and adds a reply field, so Bob can answer without opening
 the app.
@@ -333,19 +344,22 @@ sequenceDiagram
     end
     Note over SW: decided as soon as its own notification is in,<br/>with the other answers in by then
     SW->>User: close the other copies the app answered dismissed or expired
+    par started by fetchNotificationPayload as it returns
+        rect rgba(59,130,246,0.14)
+            SW->>App: _internet_identity_notification_received(id), as Bob, if live
+        end
+    and
+        rect rgba(59,130,246,0.14)
+            SW->>II: app_remove_pwa_notification({ inbox_notification_id,<br/>not_shown?, frontend_origin? }), as Bob
+        end
+    end
     alt live
         SW->>SW: metadata.sender is Alice: draw her avatar
         SW->>User: showNotification("Alice", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] }),<br/>replacing a copy in place (Apple's WebKit: closes it first)
-        rect rgba(59,130,246,0.14)
-            SW->>App: _internet_identity_notification_received(id), as Bob
-        end
     else dismissed
         SW->>User: close its copy, show nothing<br/>(Apple's WebKit: shown again, silently, under its tag)
     else expired
         SW->>User: close its copy, show nothing<br/>(Apple's WebKit: a generic notification)
-    end
-    rect rgba(59,130,246,0.14)
-        SW->>II: app_remove_pwa_notification({ inbox_notification_id,<br/>not_shown?, frontend_origin? }), as Bob
     end
 
     alt Bob types a reply in the notification
@@ -391,8 +405,8 @@ Notes:
 
 | Call | Who makes it | What the receiver checks |
 | --- | --- | --- |
-| `app_send_notification` | The library, as the app canister | The canister is in the origin's published sender list. |
+| `app_send_notification` | The library, as the app canister | The canister is in the sender list of the application's origin, and where a derivation origin is given, that origin lists the frontend in `/.well-known/ii-alternative-origins`. |
 | `browser_get_notification`, `browser_remove_notification` | Internet Identity's worker | The call is signed with the browser's own key. |
 | `prepare_notification_delegation`, `get_notification_delegation` | Internet Identity's worker | The call is signed with the key of one of the identity's browsers that receive notifications. |
 | `app_get_pwa_notification`, `app_remove_pwa_notification` | The app's worker, as the signed-in user | The session belongs to the identity whose inbox it reads. |
-| `_internet_identity_notification_content`, `_received`, `_opened` | Either worker | Internet Identity signed the `sender_info` for this app's origin and the recipient's account, or the caller is the recipient. |
+| `_internet_identity_notification_content`, `_received`, `_opened` | Either worker | Internet Identity signed the `sender_info` for the app's derivation origin, or its frontend origin where none is set, and the recipient's account, or the caller is the recipient. |
