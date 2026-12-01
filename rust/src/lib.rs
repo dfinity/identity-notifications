@@ -342,6 +342,9 @@ async fn flush_once() {
     use Outcome::*;
 
     ARMED.set(None);
+    if FLUSHING.with_borrow(|flushing| *flushing) {
+        return;
+    }
 
     let config = match configured() {
         Ok(config) => config,
