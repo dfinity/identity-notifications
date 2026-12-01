@@ -587,4 +587,22 @@ do {
   assert o.backlog() == 0;
   assert o.sweep(30 * HOUR).size() == 0;
   assert not o.holds(notification)
+};
+
+// A receipt and a dismissal during the final attempt, then a failed reply: the
+// notification leaves the backlog once, and stays readable as dismissed.
+do {
+  let o = Outbox.empty();
+  let x = id(o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0));
+  assert o.park(o.take(10)[0], 0);
+  o.promote(30 * HOUR - 1);
+  let second = o.take(10);
+  ignore o.add(alice, note("other", ?"o", null), 0, 30 * HOUR, 1_000_000, 30 * HOUR - 1);
+
+  assert o.markReceived(x);
+  o.dismiss(alice, "k");
+  assert o.park(second[0], 30 * HOUR - 1);
+
+  assert o.backlog() == 1;
+  assert dismissed(o, x)
 }

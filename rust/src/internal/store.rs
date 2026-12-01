@@ -2252,6 +2252,33 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_and_a_dismissal_during_the_second_attempt_count_it_out_once() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10)[0];
+        store.park(first, 0);
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10)[0];
+        store.add(
+            alice(),
+            note("other", Some("o"), None),
+            30 * HOUR,
+            ROOMY,
+            30 * HOUR - 1,
+        );
+
+        assert!(store.mark_received(id));
+        store.dismiss(alice(), "k");
+        store.park(second, 30 * HOUR - 1);
+
+        assert_eq!(store.backlog(), 1, "only the other one is still to send");
+        assert!(store.content_of(id).unwrap().dismissed);
+        assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
     fn a_resend_of_a_waiting_notification_updates_it_in_place() {
         let mut store = store();
         let id = store
