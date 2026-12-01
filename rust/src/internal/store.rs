@@ -2423,16 +2423,17 @@ mod tests {
     fn a_resend_after_internet_identity_took_it_is_a_new_send() {
         let mut store = store();
         let id = store
-            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .add(alice(), note("x", Some("k"), None), 3 * HOUR, ROOMY, 0)
             .unwrap();
         let batch = store.take(10);
         store.settle(&batch[0]);
         store.mark_received(id);
 
+        // The original has not expired yet, so this replaces a live one.
         store.add(
             alice(),
             note("y", Some("k"), None),
-            3 * HOUR,
+            4 * HOUR,
             ROOMY,
             2 * HOUR,
         );

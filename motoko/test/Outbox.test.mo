@@ -443,14 +443,15 @@ do {
   assert resend[0].expiresAt == 2 * HOUR
 };
 
-// A resend after Internet Identity took it is a new send.
+// A resend after Internet Identity took it is a new send. The original has not
+// expired yet, so this replaces a live one.
 do {
   let o = Outbox.empty();
-  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
+  let x = id(o.add(alice, note("x", ?"k", null), 0, 3 * HOUR, 1_000_000, 0));
   o.settle(o.take(10)[0]);
   assert o.markReceived(x);
 
-  ignore o.add(alice, note("y", ?"k", null), 0, 3 * HOUR, 1_000_000, 2 * HOUR);
+  ignore o.add(alice, note("y", ?"k", null), 0, 4 * HOUR, 1_000_000, 2 * HOUR);
 
   let resend = o.take(10);
   assert resend.size() == 1;
