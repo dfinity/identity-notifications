@@ -102,13 +102,11 @@ actor {
   /// mark something unread again. The notification is stale only once nothing
   /// in the conversation is unread.
   public shared ({ caller }) func markRead(id : Text, upTo : Time.Time) : async () {
+    let ?conversation = conversationOf(caller, id) else return;
     memberEntries(readUpTo, caller).add(Text.compare, id, upTo);
 
-    switch (conversations.get(Text.compare, id)) {
-      case (?conversation) switch (conversation.messages.last()) {
-        case (?newest) if (upTo >= newest.at) notifications.dismiss(caller, id);
-        case null {}
-      };
+    switch (conversation.messages.last()) {
+      case (?newest) if (upTo >= newest.at) notifications.dismiss(caller, id);
       case null {}
     }
   };
@@ -118,7 +116,18 @@ actor {
   /// seconds, so the canister knows who is looking at which conversation.
   /// Focus alone would let a page nobody sits at silence every other device.
   public shared ({ caller }) func lookingAt(id : Text) : async () {
+    let ?_ = conversationOf(caller, id) else return;
     memberEntries(lookedAt, caller).add(Text.compare, id, Time.now())
+  };
+
+  /// The conversation, where the caller is one of its members. Anyone can
+  /// call, so a row per caller and conversation is kept only for a member.
+  func conversationOf(caller : Principal, id : Text) : ?Conversation {
+    let ?conversation = conversations.get(Text.compare, id) else return null;
+    for (member in conversation.members.values()) {
+      if (member == caller) return ?conversation
+    };
+    null
   };
 
   func isLooking(member : Principal, id : Text, now : Time.Time) : Bool {
