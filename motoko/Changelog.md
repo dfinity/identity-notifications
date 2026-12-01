@@ -46,10 +46,15 @@
   `metrics()` stops reporting a misconfiguration the operator has fixed. A
   batch it defers whole, as it does while it fetches the application's sender
   list, confirms nothing and leaves it reported.
-* At the capacity ceiling, a notification waiting for a later attempt is shed
-  along with those waiting to be sent: the lowest urgency first, and within it
-  the soonest to expire. A backlog parked by a refused configuration no longer
-  keeps an urgent notification out.
+* At the capacity ceiling, a send evicts only what it needs the room of, in
+  one order: notifications waiting to be sent or for a later attempt that no
+  channel has shown, the lowest urgency first and within it the soonest to
+  expire; then, as a last resort, accepted ones and those a channel has shown,
+  the soonest to expire first. A batch out with Internet Identity is never
+  evicted. A send that would not fit even then evicts nothing and is refused,
+  and a replaced notification's old size is counted once. A backlog parked by
+  a refused configuration no longer keeps an urgent notification out, and
+  accepted content no longer refuses every send until it expires.
 * A notification Internet Identity asks to retry at or past its expiry is
   dropped at once, and counted as dropped, rather than parked for a retry it
   could not make.

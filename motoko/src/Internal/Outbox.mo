@@ -3,6 +3,7 @@ import Int "mo:core/Int";
 import Iter "mo:core/Iter";
 import List "mo:core/List";
 import Map "mo:core/Map";
+import Nat "mo:core/Nat";
 import Nat64 "mo:core/Nat64";
 import Order "mo:core/Order";
 import Principal "mo:core/Principal";
@@ -22,6 +23,8 @@ import Types "../Types";
 /// only its content remains until it expires. `entries` says which, so a
 /// repeat of a key finds it in one look. Between `take` and Internet
 /// Identity's answer it is out with a batch, which `inFlight` records.
+/// Everything not out with a batch also has its place in `evictable`, the
+/// order the capacity ceiling evicts in.
 module {
 
   let HOUR : Nat = 3_600_000_000_000;
@@ -59,6 +62,9 @@ module {
   /// Keyed by the time they come up, so the soonest is the first entry.
   type Schedule = Map.Map<(Time.Time, Nat64), Entry>;
 
+  /// A place in the eviction order: last resort or not, lane, expiry and id.
+  type EvictionKey = (Nat, Nat, Time.Time, Nat64);
+
   public type State = {
     /// Ordered within a lane by expiry, so the soonest to expire leads it.
     ready : LaneQueue.State<(Time.Time, Nat64), Entry>;
@@ -68,6 +74,10 @@ module {
     entries : Map.Map<Nat64, Entry>;
     /// Taken from its lane and not yet placed by Internet Identity's answer.
     inFlight : Set.Set<Nat64>;
+    /// Waiting and parked entries no channel has shown, the least urgent lane
+    /// first and the soonest to expire within it, then accepted entries and
+    /// those a channel has shown, the soonest to expire first.
+    evictable : Map.Map<EvictionKey, Entry>;
     var bytes : Nat;
     var queued : Nat
   };
@@ -79,6 +89,7 @@ module {
     content = Map.empty<Nat64, Types.Content>();
     entries = Map.empty<Nat64, Entry>();
     inFlight = Set.empty<Nat64>();
+    evictable = Map.empty<EvictionKey, Entry>();
     var bytes = 0;
     var queued = 0
   };
@@ -99,7 +110,9 @@ module {
 
   /// Adds a notification, or replaces the one its key already names. One
   /// without a key takes `keylessId`. `null` when the capacity ceiling refused
-  /// it, or its metadata nests deeper than `METADATA_DEPTH_LIMIT`.
+  /// it, in which case nothing was evicted and a notification it would have
+  /// replaced is as it was, or when its metadata nests deeper than
+  /// `METADATA_DEPTH_LIMIT`.
   public func add(
     self : State,
     recipient : Principal,
@@ -132,17 +145,16 @@ module {
 
     // Replacing a notification frees what the old one held, so an app that
     // updates one key forever occupies one notification's worth of room.
-    switch (self.content.get(Nat64.compare, id)) {
-      case (?old) self.bytes -= sizeOf(old);
-      case null {}
+    let oldSize = switch (self.content.get(Nat64.compare, id)) {
+      case (?old) sizeOf(old);
+      case null 0
     };
-
-    if (self.bytes + size > capacityBytes and not shed(self, capacityBytes, size)) {
-      return null
-    };
+    let ?victims = planRoom(self, id, oldSize, size, capacityBytes) else return null;
+    for (victim in victims.values()) forget(self, victim);
 
     self.content.add(Nat64.compare, id, content);
     self.bytes += size;
+    self.bytes -= oldSize;
 
     let expiresAt = switch (notification.expiresAt) {
       case (?at) at;
@@ -284,6 +296,7 @@ module {
   public func take(self : State, count : Nat) : [Entry] {
     let batch = self.ready.take<(Time.Time, Nat64), Entry>(WEIGHTS, count, byTime);
     for (entry in batch.values()) {
+      self.evictable.remove(byEviction, evictionKey(entry));
       self.inFlight.add(Nat64.compare, entry.id)
     };
     batch
@@ -349,7 +362,9 @@ module {
     switch (liveEntryOf(self, id, now)) {
       case (?entry) {
         if (entry.received) return false;
+        unfile(self, entry);
         entry.received := true;
+        file(self, entry);
         true
       };
       case null false
@@ -362,7 +377,9 @@ module {
     switch (liveEntryOf(self, id, now)) {
       case (?entry) {
         if (entry.opened) return false;
+        unfile(self, entry);
         entry.opened := true;
+        file(self, entry);
         true
       };
       case null false
@@ -432,27 +449,54 @@ module {
     if (wasQueued and not queued(stage)) self.queued -= 1
   };
 
-  /// Puts an entry in the order its stage keeps, by the fields that order it.
+  /// Puts an entry in the order its stage keeps, and in the eviction order,
+  /// by the fields that order it. One out with a batch is in neither.
   func file(self : State, entry : Entry) {
+    if (isOutWithBatch(self, entry.id)) return;
     switch (entry.stage) {
       case (#waiting) self.ready.add(entry.lane, (entry.expiresAt, entry.id), entry, byTime);
       case (#parked) self.parked.add(byTime, (entry.dueAt, entry.id), entry);
       case (#accepted) self.accepted.add(byTime, (entry.expiresAt, entry.id), entry);
-      case (#nowhere) {}
-    }
+      case (#nowhere) return
+    };
+    self.evictable.add(byEviction, evictionKey(entry), entry)
   };
 
-  /// Takes an entry out of the order its stage keeps, before a field that
-  /// orders it changes. One out with a batch is in none: `take` took it out
-  /// of its lane.
+  /// Takes an entry out of the order its stage keeps, and out of the eviction
+  /// order, before a field that orders it changes. One out with a batch is in
+  /// neither: `take` took it out of both.
   func unfile(self : State, entry : Entry) {
     if (isOutWithBatch(self, entry.id)) return;
     switch (entry.stage) {
       case (#waiting) self.ready.remove(entry.lane, (entry.expiresAt, entry.id), byTime);
       case (#parked) self.parked.remove(byTime, (entry.dueAt, entry.id));
       case (#accepted) self.accepted.remove(byTime, (entry.expiresAt, entry.id));
-      case (#nowhere) {}
-    }
+      case (#nowhere) return
+    };
+    self.evictable.remove(byEviction, evictionKey(entry))
+  };
+
+  /// Where an entry stands in the eviction order: waiting and parked ones no
+  /// channel has shown by lane, the least urgent first, then by expiry; then,
+  /// as the last resort, accepted ones and those a channel has shown, by
+  /// expiry alone.
+  func evictionKey(entry : Entry) : EvictionKey {
+    let isLastResort = entry.stage == #accepted or entry.received or entry.opened;
+    if (isLastResort) (1, 0, entry.expiresAt, entry.id) else (0, entry.lane, entry.expiresAt, entry.id)
+  };
+
+  /// Lower tier first, then the higher lane, which is the less urgent one,
+  /// then the sooner expiry, then the id.
+  func byEviction(a : EvictionKey, b : EvictionKey) : Order.Order {
+    switch (Nat.compare(a.0, b.0)) {
+      case (#equal) {};
+      case (order) return order
+    };
+    switch (Nat.compare(b.1, a.1)) {
+      case (#equal) {};
+      case (order) return order
+    };
+    byTime((a.2, a.3), (b.2, b.3))
   };
 
   /// Takes a notification out of every place it is in, content included.
@@ -501,37 +545,35 @@ module {
     }
   };
 
-  /// Nothing accepted is ever shed: Internet Identity may still deliver it and
-  /// a pull has to find content. What goes is the outbox, waiting and parked
-  /// entries alike: the lowest lane first, and within a lane the soonest to
-  /// expire first.
-  func shed(self : State, capacityBytes : Nat, needed : Nat) : Bool {
-    var lane = LANES;
-    while (lane > 0) {
-      lane -= 1;
-      let parked = self.parked.values().filter(func(entry : Entry) : Bool = entry.lane == lane).toArray().sort(func(a : Entry, b : Entry) : Order.Order = Int.compare(a.expiresAt, b.expiresAt));
-      var nextParked = 0;
+  /// What to evict so `size` bytes of new content fit, in place of the
+  /// `oldSize` bytes `replaced` holds, without evicting `replaced` itself.
+  /// Nothing is evicted here, so a send that cannot fit changes nothing.
+  ///
+  /// Victims come in eviction order, and only as many as the room takes:
+  /// waiting and parked notifications no channel has shown first, the least
+  /// urgent lane first and the soonest to expire within it; then, as a last
+  /// resort, accepted ones and those a channel has shown, the soonest to
+  /// expire first. A device that wakes late for one old accepted notification
+  /// costs less than every device missing a new one, and accepted content is
+  /// at most a day old. A batch out with Internet Identity is never evicted.
+  /// `null` when evicting every candidate would still not make the room.
+  func planRoom(self : State, replaced : Nat64, oldSize : Nat, size : Nat, capacityBytes : Nat) : ?[Nat64] {
+    func fits(freed : Nat) : Bool = self.bytes + size <= capacityBytes + oldSize + freed;
 
-      label shedding loop {
-        if (self.bytes + needed <= capacityBytes) return true;
-
-        let soonestParked = if (nextParked < parked.size()) ?parked[nextParked] else null;
-        let leading = switch (self.ready.lanes[lane].minEntry()) {
-          case (?(_, entry)) ?entry;
-          case null null
+    let victims = List.empty<Nat64>();
+    var freed = 0;
+    label planning for ((_, entry) in self.evictable.entries()) {
+      if (fits(freed)) break planning;
+      if (entry.id != replaced) {
+        freed += switch (self.content.get(Nat64.compare, entry.id)) {
+          case (?content) sizeOf(content);
+          case null 0
         };
-        let victim = switch (leading, soonestParked) {
-          case (?waiting, ?parkedEntry) if (parkedEntry.expiresAt < waiting.expiresAt) parkedEntry else waiting;
-          case (?waiting, null) waiting;
-          case (null, ?parkedEntry) parkedEntry;
-          case (null, null) break shedding
-        };
-
-        if (victim.stage == #parked) nextParked += 1;
-        forget(self, victim.id)
+        victims.add(entry.id)
       }
     };
-    self.bytes + needed <= capacityBytes
+
+    if (fits(freed)) ?victims.toArray() else null
   };
 
   /// What content costs in the canister's memory, which holds its text as

@@ -3,8 +3,9 @@
 //! A map is ordered by the bytes its key encodes to, so fields go big-endian
 //! in the order they should sort by, and the leading byte separates the kinds
 //! of row: what is waiting to be sent, what is waiting for a second attempt,
-//! what Internet Identity accepted, what is out with a batch being sent, and
-//! one row per notification saying which of those it is in.
+//! what Internet Identity accepted, what is out with a batch being sent, one
+//! row per notification saying which of those it is in, and the order the
+//! capacity ceiling evicts in.
 
 use ic_stable_structures::storable::{Bound, Storable};
 use std::borrow::Cow;
@@ -14,6 +15,11 @@ pub const PARKED: u8 = 1;
 pub const ACCEPTED: u8 = 2;
 const SLOT: u8 = 3;
 pub const SENDING: u8 = 4;
+const EVICTABLE: u8 = 5;
+
+/// Where accepted entries, and those a channel has shown, start in the eviction
+/// order: past every lane of the ones no channel has shown.
+const LAST_RESORT: u64 = u8::MAX as u64 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EntryKey {
@@ -72,6 +78,41 @@ impl EntryKey {
             first: 0,
             second: 0,
             id,
+        }
+    }
+
+    /// Waiting or parked, and shown by no channel: evicted first, the least
+    /// urgent lane first, then the soonest to expire.
+    pub fn evictable(lane: u8, expires_at: u64, id: u64) -> Self {
+        Self {
+            kind: EVICTABLE,
+            first: u64::from(u8::MAX - lane),
+            second: expires_at,
+            id,
+        }
+    }
+
+    /// Accepted, or shown by a channel: evicted only once nothing else is
+    /// left, the soonest to expire first.
+    pub fn last_resort(expires_at: u64, id: u64) -> Self {
+        Self {
+            kind: EVICTABLE,
+            first: LAST_RESORT,
+            second: expires_at,
+            id,
+        }
+    }
+
+    pub fn eviction_start() -> Self {
+        Self::evictable(u8::MAX, 0, 0)
+    }
+
+    pub fn eviction_end() -> Self {
+        Self {
+            kind: EVICTABLE,
+            first: u64::MAX,
+            second: u64::MAX,
+            id: u64::MAX,
         }
     }
 
@@ -174,6 +215,36 @@ mod tests {
         assert!(parked < encoded(EntryKey::accepted(0, 0)));
         assert!(accepted < encoded(EntryKey::slot(0)));
         assert!(encoded(EntryKey::slot(u64::MAX)) < encoded(EntryKey::sending(0)));
+        assert!(encoded(EntryKey::sending(u64::MAX)) < encoded(EntryKey::eviction_start()));
+    }
+
+    #[test]
+    fn eviction_takes_the_least_urgent_lane_then_the_soonest_expiry_then_the_last_resort() {
+        let mut keys = vec![
+            EntryKey::last_resort(1, 1),
+            EntryKey::evictable(0, 1, 1),
+            EntryKey::evictable(3, 9, 1),
+            EntryKey::evictable(3, 5, 2),
+            EntryKey::evictable(1, 1, 1),
+            EntryKey::evictable(3, 5, 1),
+        ];
+        keys.sort_by_key(|key| encoded(*key));
+
+        assert_eq!(
+            keys,
+            vec![
+                EntryKey::evictable(3, 5, 1),
+                EntryKey::evictable(3, 5, 2),
+                EntryKey::evictable(3, 9, 1),
+                EntryKey::evictable(1, 1, 1),
+                EntryKey::evictable(0, 1, 1),
+                EntryKey::last_resort(1, 1),
+            ]
+        );
+        assert!(encoded(EntryKey::eviction_start()) <= encoded(EntryKey::evictable(3, 0, 0)));
+        assert!(
+            encoded(EntryKey::last_resort(u64::MAX, u64::MAX)) <= encoded(EntryKey::eviction_end())
+        );
     }
 
     #[test]
@@ -195,6 +266,8 @@ mod tests {
             EntryKey::accepted(9, 42),
             EntryKey::slot(42),
             EntryKey::sending(42),
+            EntryKey::evictable(2, 9, 42),
+            EntryKey::last_resort(9, 42),
         ] {
             assert_eq!(EntryKey::from_bytes(key.to_bytes()), key);
         }

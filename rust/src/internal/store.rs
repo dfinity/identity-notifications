@@ -164,13 +164,16 @@ impl Slot {
     }
 }
 
-/// A row of the entry map: a notification, or where one stands.
+/// A row of the entry map: a notification, where one stands, or its place in
+/// the eviction order, which its key alone holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 enum Row {
     #[n(0)]
     Entry(#[n(0)] Entry),
     #[n(1)]
     Slot(#[n(0)] Slot),
+    #[n(2)]
+    Evictable,
 }
 
 /// The most a row encodes to: an entry with every number at its widest and the
@@ -355,8 +358,9 @@ impl Store {
     }
 
     /// Adds a notification, or replaces the one its key already names.
-    /// `None` when the capacity ceiling refused it, or its metadata nests
-    /// deeper than `METADATA_DEPTH_LIMIT`.
+    /// `None` when the capacity ceiling refused it, in which case nothing was
+    /// evicted and a notification it would have replaced is as it was, or
+    /// when its metadata nests deeper than `METADATA_DEPTH_LIMIT`.
     pub fn add(
         &mut self,
         recipient: Principal,
@@ -396,23 +400,21 @@ impl Store {
 
         // Replacing a notification frees what the old one held, so an app that
         // updates one key forever occupies one notification's worth of room.
-        if let Some(StoredContent(old)) = self.content.get(&id) {
-            self.update_state(|state| {
-                state.stored_content_bytes = state
-                    .stored_content_bytes
-                    .saturating_sub(size_of_content(&old));
-            });
-        }
-
-        if self.stored_content_bytes() + size > capacity_bytes {
-            self.shed(capacity_bytes, size);
-            if self.stored_content_bytes() + size > capacity_bytes {
-                return None;
-            }
+        let old_size = self
+            .content
+            .get(&id)
+            .map_or(0, |StoredContent(old)| size_of_content(&old));
+        let victims = self.plan_room(id, old_size, size, capacity_bytes)?;
+        for victim in victims {
+            self.unplace(victim);
+            self.release(victim);
         }
 
         self.content.insert(id, StoredContent(content));
-        self.update_state(|state| state.stored_content_bytes += size);
+        self.update_state(|state| {
+            state.stored_content_bytes =
+                (state.stored_content_bytes + size).saturating_sub(old_size);
+        });
 
         match self.slot_of(id).map(|slot| slot.kind) {
             // Not yet with Internet Identity, so the entry stands, parked with
@@ -469,14 +471,14 @@ impl Store {
             .range(EntryKey::parked_start()..=EntryKey::parked_due_by(u64::MAX))
             .find_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry.due_at),
-                Row::Slot(_) => None,
+                _ => None,
             });
         let expiring = self
             .entries
             .range(EntryKey::accepted_start()..=EntryKey::accepted_expired_by(u64::MAX))
             .find_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry.expires_at),
-                Row::Slot(_) => None,
+                _ => None,
             });
         [parked, expiring].into_iter().flatten().min()
     }
@@ -488,7 +490,7 @@ impl Store {
             .range(EntryKey::parked_start()..=EntryKey::parked_due_by(now))
             .filter_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry),
-                Row::Slot(_) => None,
+                _ => None,
             })
             .collect();
 
@@ -671,7 +673,7 @@ impl Store {
             .range(EntryKey::accepted_start()..=EntryKey::accepted_expired_by(now))
             .filter_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry),
-                Row::Slot(_) => None,
+                _ => None,
             })
             .collect();
 
@@ -715,7 +717,7 @@ impl Store {
         }
 
         entry.received = true;
-        self.entries.insert(slot.key(id), Row::Entry(entry));
+        self.place(entry, slot.kind, slot.due_at);
         self.record_for(&entry, Event::Received, 1);
         true
     }
@@ -735,7 +737,7 @@ impl Store {
         }
 
         entry.opened = true;
-        self.entries.insert(slot.key(id), Row::Entry(entry));
+        self.place(entry, slot.kind, slot.due_at);
         self.record_for(&entry, Event::Opened, 1);
         true
     }
@@ -1000,10 +1002,13 @@ impl Store {
 
         let was = self.slot_of(entry.id);
         if let Some(old) = was {
-            if let Some(Row::Entry(sent)) = self.entries.remove(&old.key(entry.id)) {
+            if let Some(Row::Entry(previous)) = self.entries.remove(&old.key(entry.id)) {
+                if let Some(key) = eviction_key(old.kind, &previous) {
+                    self.entries.remove(&key);
+                }
                 if old.kind == keys::SENDING {
-                    entry.received |= sent.received;
-                    entry.opened |= sent.opened;
+                    entry.received |= previous.received;
+                    entry.opened |= previous.opened;
                 }
             }
         }
@@ -1011,13 +1016,20 @@ impl Store {
         self.entries.insert(slot.key(entry.id), Row::Entry(entry));
         self.entries
             .insert(EntryKey::slot(entry.id), Row::Slot(slot));
+        if let Some(key) = eviction_key(kind, &entry) {
+            self.entries.insert(key, Row::Evictable);
+        }
         self.count(was.is_some_and(|old| old.queued()), slot.queued());
     }
 
     /// Takes an entry out of every order it is in.
     fn unplace(&mut self, id: NotificationId) {
         let Some(slot) = self.slot_of(id) else { return };
-        self.entries.remove(&slot.key(id));
+        if let Some(Row::Entry(entry)) = self.entries.remove(&slot.key(id)) {
+            if let Some(key) = eviction_key(slot.kind, &entry) {
+                self.entries.remove(&key);
+            }
+        }
         self.entries.remove(&EntryKey::slot(id));
         self.count(slot.queued(), false);
     }
@@ -1047,47 +1059,63 @@ impl Store {
         }
     }
 
-    /// Sheds the outbox, waiting and parked entries alike: the lowest lane
-    /// first, and within a lane the soonest to expire first. Never accepted
-    /// content or a batch that is out: a pull has to find it.
-    fn shed(&mut self, capacity_bytes: u64, needed: u64) {
-        for lane in (0..LANES).rev() {
-            let mut parked: Vec<Entry> = self
-                .entries
-                .range(EntryKey::parked_start()..=EntryKey::parked_due_by(u64::MAX))
-                .filter_map(|row| match row.value() {
-                    Row::Entry(entry) if entry.lane == lane => Some(entry),
-                    _ => None,
-                })
-                .collect();
-            parked.sort_by_key(|entry| std::cmp::Reverse((entry.expires_at, entry.id)));
+    /// What to evict so `size` bytes of new content fit, in place of the
+    /// `old_size` bytes `replaced` holds, without evicting `replaced` itself.
+    /// Nothing is evicted here, so a send that cannot fit changes nothing.
+    ///
+    /// Victims come in eviction order, and only as many as the room takes:
+    /// waiting and parked notifications no channel has shown first, the least
+    /// urgent lane first and the soonest to expire within it; then, as a last
+    /// resort, accepted ones and those a channel has shown, the soonest to
+    /// expire first. A device that wakes late for one old accepted
+    /// notification costs less than every device missing a new one, and
+    /// accepted content is at most a day old. A batch out with Internet
+    /// Identity is never evicted. `None` when evicting every candidate would
+    /// still not make the room.
+    fn plan_room(
+        &self,
+        replaced: NotificationId,
+        old_size: u64,
+        size: u64,
+        capacity_bytes: u64,
+    ) -> Option<Vec<NotificationId>> {
+        let fits =
+            |freed: u64| self.stored_content_bytes() + size <= capacity_bytes + old_size + freed;
 
-            while self.stored_content_bytes() + needed > capacity_bytes {
-                let waiting = self
-                    .entries
-                    .range(EntryKey::lane_start(lane)..=EntryKey::lane_end(lane))
-                    .next()
-                    .and_then(|row| match row.value() {
-                        Row::Entry(entry) => Some(entry),
-                        Row::Slot(_) => None,
-                    });
-                let victim = match (waiting, parked.last()) {
-                    (Some(waiting), Some(soonest_parked))
-                        if soonest_parked.expires_at < waiting.expires_at =>
-                    {
-                        parked.pop()
-                    }
-                    (Some(waiting), _) => Some(waiting),
-                    (None, _) => parked.pop(),
-                };
-                let Some(victim) = victim else {
-                    break;
-                };
-
-                self.unplace(victim.id);
-                self.release(victim.id);
+        let mut victims = Vec::new();
+        let mut freed = 0;
+        for row in self
+            .entries
+            .range(EntryKey::eviction_start()..=EntryKey::eviction_end())
+        {
+            if fits(freed) {
+                break;
             }
+            let id = row.key().id();
+            if id == replaced {
+                continue;
+            }
+            freed += self
+                .content
+                .get(&id)
+                .map_or(0, |StoredContent(content)| size_of_content(&content));
+            victims.push(id);
         }
+
+        fits(freed).then_some(victims)
+    }
+}
+
+/// Where an entry in `kind` stands in the eviction order: waiting and parked
+/// ones no channel has shown by lane and expiry, accepted ones and those a
+/// channel has shown as the last resort, and one out with a batch nowhere.
+fn eviction_key(kind: u8, entry: &Entry) -> Option<EntryKey> {
+    match kind {
+        keys::SENDING => None,
+        keys::WAITING | keys::PARKED if !entry.received && !entry.opened => {
+            Some(EntryKey::evictable(entry.lane, entry.expires_at, entry.id))
+        }
+        _ => Some(EntryKey::last_resort(entry.expires_at, entry.id)),
     }
 }
 
@@ -1723,29 +1751,205 @@ mod tests {
         assert_eq!(dropped(&store), 0, "an open is a delivery");
     }
 
+    /// A notification that costs exactly `bytes` toward the ceiling: its
+    /// title, and the fixed cost of 64.
+    fn sized(key: &str, bytes: u64) -> Notification {
+        Notification {
+            title: "x".repeat(bytes as usize - 64),
+            key: Some(key.into()),
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn a_sweep_frees_the_room_accepted_content_was_holding() {
+    fn accepted_content_is_evicted_only_when_nothing_else_makes_room() {
         let mut store = store();
-        // Room for one notification and no more.
-        let tiny = 100;
+        let capacity = 156;
+        let accepted = store
+            .add(alice(), sized("accepted", 90), HOUR, capacity, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+        let parked = store
+            .add(alice(), sized("parked", 66), HOUR, capacity, 0)
+            .unwrap();
+        let refused = store.take(10).pop().unwrap();
+        store.park(refused, 0);
 
-        let filler = store
-            .add(alice(), note("filler", Some("f"), None), HOUR, tiny, 0)
-            .expect("the first one fits");
-        let batch = store.take(10);
-        store.settle(&batch[0]);
+        let new = store
+            .add(alice(), sized("new", 80), HOUR, capacity, 0)
+            .expect("room is made for it");
 
-        // At the ceiling with nothing left to shed, because accepted content
-        // is never shed.
+        assert!(!store.holds(parked), "the parked one goes first");
+        assert!(
+            !store.holds(accepted),
+            "and the accepted one when that is not enough"
+        );
+        assert!(store.holds(new));
+        assert_eq!(store.stored_content_bytes(), 80);
+    }
+
+    #[test]
+    fn a_send_that_cannot_fit_evicts_nothing() {
+        let mut store = store();
+        let capacity = 156;
+        store.add(alice(), sized("sending", 90), HOUR, capacity, 0);
+        let _out_with_a_batch = store.take(10);
+        let parked = store
+            .add(alice(), sized("parked", 66), HOUR, capacity, 0)
+            .unwrap();
+        let refused = store.take(10).pop().unwrap();
+        store.park(refused, 0);
+
         assert!(store
-            .add(alice(), note("x", Some("x"), None), HOUR, tiny, 0)
+            .add(alice(), sized("new", 80), HOUR, capacity, 0)
             .is_none());
 
-        // Past the filler's expiry there is room again, and the add sweeps.
+        assert!(store.holds(parked), "evicting it alone would not make room");
+        assert_eq!(store.stored_content_bytes(), 156);
+    }
+
+    #[test]
+    fn a_replacement_counts_its_old_size_once_and_is_never_its_own_victim() {
+        let mut store = store();
+        let capacity = 132;
+        let replaced = store
+            .add(alice(), sized("replaced", 66), HOUR, capacity, 0)
+            .unwrap();
+        let other = store
+            .add(alice(), sized("other", 66), HOUR, capacity, 0)
+            .unwrap();
+
+        store
+            .add(alice(), sized("replaced", 100), HOUR, capacity, 0)
+            .expect("room is made for it");
+
+        assert!(!store.holds(other));
+        assert_eq!(
+            store
+                .content_of(replaced, 0)
+                .map(|content| content.title.len()),
+            Some(100 - 64)
+        );
+        assert_eq!(store.stored_content_bytes(), 100);
+    }
+
+    #[test]
+    fn a_refused_replacement_leaves_the_old_content_and_its_count() {
+        let mut store = store();
+        let capacity = 132;
+        let replaced = store
+            .add(alice(), sized("replaced", 66), HOUR, capacity, 0)
+            .unwrap();
+        let refused = store.take(10).pop().unwrap();
+        store.park(refused, 0);
+        store.add(alice(), sized("sending", 66), HOUR, capacity, 0);
+        let _out_with_a_batch = store.take(10);
+
         assert!(store
-            .add(alice(), note("x", Some("x"), None), 2 * HOUR, tiny, HOUR)
-            .is_some());
-        assert!(!store.holds(filler), "it expired an hour ago");
+            .add(alice(), sized("replaced", 140), HOUR, capacity, 0)
+            .is_none());
+
+        assert_eq!(
+            store
+                .content_of(replaced, 0)
+                .map(|content| content.title.len()),
+            Some(66 - 64)
+        );
+        assert_eq!(store.stored_content_bytes(), 132);
+    }
+
+    /// Every notification not out with a batch has one row in the eviction
+    /// order, at the key its entry gives, and nothing else has one.
+    fn assert_eviction_order_matches(store: &Store) {
+        let mut expected: Vec<EntryKey> = store
+            .entries
+            .range(EntryKey::slot(0)..=EntryKey::slot(u64::MAX))
+            .filter_map(|row| match row.value() {
+                Row::Slot(slot) => {
+                    let id = row.key().id();
+                    match store.entries.get(&slot.key(id)) {
+                        Some(Row::Entry(entry)) => eviction_key(slot.kind, &entry),
+                        _ => panic!("a slot without its entry"),
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        expected.sort_by_key(|key| key.to_bytes().into_owned());
+        let actual: Vec<EntryKey> = store
+            .entries
+            .range(EntryKey::eviction_start()..=EntryKey::eviction_end())
+            .map(|row| *row.key())
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn the_eviction_order_follows_every_move() {
+        let mut store = store();
+        let add = |store: &mut Store, key: &str, expires_at: u64, now: u64| {
+            store
+                .add(alice(), note(key, Some(key), None), expires_at, ROOMY, now)
+                .unwrap()
+        };
+
+        let shown = add(&mut store, "shown", HOUR, 0);
+        let parked = add(&mut store, "parked", 2 * HOUR, 0);
+        let deferred = add(&mut store, "deferred", 2 * HOUR, 0);
+        let accepted = add(&mut store, "accepted", HOUR, 0);
+        assert_eviction_order_matches(&store);
+
+        let batch = store.take(10);
+        assert_eviction_order_matches(&store);
+        for entry in batch {
+            match entry.id {
+                id if id == parked => store.park(entry, 0),
+                id if id == deferred => store.defer(entry, MINUTE),
+                id if id == accepted => store.settle(&entry),
+                _ => store.requeue(entry, 0),
+            }
+        }
+        assert_eviction_order_matches(&store);
+
+        assert!(store.mark_received(shown, 0));
+        assert!(store.mark_opened(accepted, 0));
+        add(&mut store, "parked", 3 * HOUR, MINUTE);
+        add(&mut store, "shown", 3 * HOUR, MINUTE);
+        add(&mut store, "accepted", 3 * HOUR, MINUTE);
+        store.dismiss(alice(), "deferred");
+        assert_eviction_order_matches(&store);
+
+        store.promote(MINUTE);
+        let retry = store.take(10);
+        let (live, _) = store.sendable(retry, MINUTE);
+        for entry in live {
+            store.settle(&entry);
+        }
+        assert_eviction_order_matches(&store);
+
+        store.sweep(4 * HOUR);
+        assert_eviction_order_matches(&store);
+    }
+
+    #[test]
+    fn a_notification_a_channel_has_shown_is_evicted_only_as_a_last_resort() {
+        let mut store = store();
+        let capacity = 132;
+        let mut shown_note = sized("shown", 66);
+        shown_note.urgency = Some(Urgency::VeryLow);
+        let shown = store.add(alice(), shown_note, HOUR, capacity, 0).unwrap();
+        assert!(store.mark_received(shown, 0));
+        let mut urgent_note = sized("urgent", 66);
+        urgent_note.urgency = Some(Urgency::High);
+        let urgent = store.add(alice(), urgent_note, HOUR, capacity, 0).unwrap();
+
+        store
+            .add(alice(), sized("new", 66), HOUR, capacity, 0)
+            .expect("room is made for it");
+
+        assert!(store.holds(shown), "a device may still pull it");
+        assert!(!store.holds(urgent));
     }
 
     #[test]

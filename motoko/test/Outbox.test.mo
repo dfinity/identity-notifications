@@ -4,6 +4,7 @@ import Map "mo:core/Map";
 import Nat64 "mo:core/Nat64";
 import Outbox "../src/Internal/Outbox";
 import Principal "mo:core/Principal";
+import Set "mo:core/Set";
 import Types "../src/Types";
 
 let alice = Principal.fromText("un4fu-tqaaa-aaaab-qadjq-cai");
@@ -219,25 +220,165 @@ do {
   }
 };
 
-// Accepted content is never shed, so a canister at its ceiling has to wait for
-// an expiry rather than lose what a channel may still pull.
+/// A notification that costs exactly `bytes` toward the ceiling: its title,
+/// its one-byte body, and the fixed cost of 64.
+func sized(key : Text, bytes : Nat) : Types.Notification {
+  var title = "";
+  var size = 65;
+  while (size < bytes) {
+    title #= "x";
+    size += 1
+  };
+  note(title, ?key, null)
+};
+
+// Accepted content is evicted only when nothing else makes room.
 do {
   let o = Outbox.empty();
-  // Room for one notification and no more.
-  let room = 100;
+  let room = 156;
+  let accepted = id(o.add(alice, sized("accepted", 90), 0, HOUR, room, 0));
+  o.settle(o.take(10)[0]);
+  let parked = id(o.add(alice, sized("parked", 66), 0, HOUR, room, 0));
+  assert o.park(o.take(10)[0], 0) == null;
 
-  let filler = switch (o.add(alice, note("filler", ?"f", null), 0, HOUR, room, 0)) {
-    case (?id) id;
-    case null (0 : Nat64)
+  let added = o.add(alice, sized("new", 80), 0, HOUR, room, 0);
+
+  assert added != null;
+  assert not o.holds(parked);
+  assert not o.holds(accepted);
+  assert o.bytes == 80
+};
+
+// A send that cannot fit evicts nothing: evicting the parked one alone would
+// not make room, and the one out with a batch is never evicted.
+do {
+  let o = Outbox.empty();
+  let room = 156;
+  ignore o.add(alice, sized("sending", 90), 0, HOUR, room, 0);
+  ignore o.take(10);
+  let parked = id(o.add(alice, sized("parked", 66), 0, HOUR, room, 0));
+  assert o.park(o.take(10)[0], 0) == null;
+
+  assert o.add(alice, sized("new", 80), 0, HOUR, room, 0) == null;
+
+  assert o.holds(parked);
+  assert o.bytes == 156
+};
+
+// A replacement counts its old size once, and is never its own victim.
+do {
+  let o = Outbox.empty();
+  let room = 132;
+  let replaced = id(o.add(alice, sized("replaced", 66), 0, HOUR, room, 0));
+  let other = id(o.add(alice, sized("other", 66), 0, HOUR, room, 0));
+
+  assert o.add(alice, sized("replaced", 100), 0, HOUR, room, 0) != null;
+
+  assert not o.holds(other);
+  switch (o.contentOf(replaced, 0)) {
+    case (?content) assert content.title.size() == 100 - 65;
+    case null assert false
   };
+  assert o.bytes == 100
+};
+
+// A refused replacement leaves the old content and its count as they were.
+do {
+  let o = Outbox.empty();
+  let room = 132;
+  let replaced = id(o.add(alice, sized("replaced", 66), 0, HOUR, room, 0));
+  assert o.park(o.take(10)[0], 0) == null;
+  ignore o.add(alice, sized("sending", 66), 0, HOUR, room, 0);
+  ignore o.take(10);
+
+  assert o.add(alice, sized("replaced", 140), 0, HOUR, room, 0) == null;
+
+  switch (o.contentOf(replaced, 0)) {
+    case (?content) assert content.title.size() == 66 - 65;
+    case null assert false
+  };
+  assert o.bytes == 132
+};
+
+// A notification a channel has shown is evicted only as a last resort, after
+// even a more urgent one no channel has shown.
+do {
+  let o = Outbox.empty();
+  let room = 132;
+  let shown = id(o.add(alice, { sized("shown", 66) with urgency = ?#veryLow }, 0, HOUR, room, 0));
+  assert o.markReceived(shown, 0);
+  let urgent = id(o.add(alice, { sized("urgent", 66) with urgency = ?#high }, 0, HOUR, room, 0));
+
+  assert o.add(alice, sized("new", 66), 0, HOUR, room, 0) != null;
+
+  assert o.holds(shown);
+  assert not o.holds(urgent)
+};
+
+// Every notification not out with a batch has its place in the eviction order,
+// at the key its entry gives, and nothing else has one.
+func assertEvictionOrderMatches(o : Outbox.State) {
+  var placed = 0;
+  for (id in o.entries.keys()) {
+    if (not o.inFlight.contains(Nat64.compare, id)) placed += 1
+  };
+  assert o.evictable.size() == placed;
+  for (((tier, lane, expiresAt, id), entry) in o.evictable.entries()) {
+    assert id == entry.id;
+    assert expiresAt == entry.expiresAt;
+    assert not o.inFlight.contains(Nat64.compare, id);
+    let isLastResort = entry.stage == #accepted or entry.received or entry.opened;
+    assert tier == (if isLastResort 1 else 0);
+    assert lane == (if isLastResort 0 else entry.lane);
+    switch (o.entries.get(Nat64.compare, id)) {
+      case (?live) assert live.stage == entry.stage and live.expiresAt == entry.expiresAt;
+      case null assert false
+    }
+  }
+};
+
+// The eviction order follows every move.
+do {
+  let o = Outbox.empty();
+  let minute = HOUR / 60;
+  func add(key : Text, expiresAt : Int, now : Int) : Nat64 = id(o.add(alice, note(key, ?key, null), 0, expiresAt, 1_000_000, now));
+
+  let shown = add("shown", HOUR, 0);
+  let parked = add("parked", 2 * HOUR, 0);
+  let deferred = add("deferred", 2 * HOUR, 0);
+  let accepted = add("accepted", HOUR, 0);
+  assertEvictionOrderMatches(o);
+
   let batch = o.take(10);
-  o.settle(batch[0]);
+  assertEvictionOrderMatches(o);
+  for (entry in batch.values()) {
+    if (entry.id == parked) {
+      assert o.park(entry, 0) == null
+    } else if (entry.id == deferred) {
+      assert o.defer(entry, minute) == null
+    } else if (entry.id == accepted) {
+      o.settle(entry)
+    } else {
+      o.requeue(entry, 0)
+    }
+  };
+  assertEvictionOrderMatches(o);
 
-  assert o.add(alice, note("x", ?"x", null), 0, HOUR, room, 0) == null;
+  assert o.markReceived(shown, 0);
+  assert o.markOpened(accepted, 0);
+  ignore add("parked", 3 * HOUR, minute);
+  ignore add("shown", 3 * HOUR, minute);
+  ignore add("accepted", 3 * HOUR, minute);
+  o.dismiss(alice, "deferred");
+  assertEvictionOrderMatches(o);
 
-  // Past the filler's expiry there is room again, because a send sweeps.
-  assert o.add(alice, note("x", ?"x", null), 0, 2 * HOUR, room, HOUR) != null;
-  assert not o.holds(filler)
+  o.promote(minute);
+  let (live, _) = o.sendable(o.take(10), minute);
+  for (entry in live.values()) o.settle(entry);
+  assertEvictionOrderMatches(o);
+
+  ignore o.sweep(4 * HOUR);
+  assertEvictionOrderMatches(o)
 };
 
 // A deferral is not a refusal, so it does not spend the second attempt.
