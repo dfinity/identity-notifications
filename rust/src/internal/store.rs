@@ -548,11 +548,9 @@ impl Store {
     }
 
     /// One more attempt, later in the notification's window. Where this was
-    /// that attempt, the notification is dropped, and counted as dropped. One
-    /// a channel reported showing while its batch was out was delivered after
-    /// all: it is settled as accepted, and its content stays until it expires.
-    /// One the app dismissed is not tried again, and its cancellation is no
-    /// drop: its content waits until it expires.
+    /// that attempt, the notification is given up on. One the app dismissed is
+    /// not tried again, and its cancellation is no drop: its content waits
+    /// until it expires.
     pub fn park(&mut self, mut entry: Entry, now: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
@@ -562,19 +560,28 @@ impl Store {
             return;
         }
         if entry.retried {
-            if self.is_received(&entry) {
-                self.hold(entry);
-                return;
-            }
-            self.record_for(&entry, Event::Dropped, 1);
-            self.unplace(entry.id);
-            self.release(entry.id);
+            self.give_up(entry);
             return;
         }
 
         entry.retried = true;
         entry.due_at = retry_at(now, entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
+    }
+
+    /// No attempt is left. A receipt or an open is evidence a channel showed
+    /// it, so Internet Identity took one of its attempts and the reply was
+    /// lost: it is settled, and counted, as accepted, and its content stays
+    /// until it expires. Without either, it is dropped, and counted as dropped.
+    fn give_up(&mut self, entry: Entry) {
+        if self.has_delivery_evidence(&entry) {
+            self.record_for(&entry, Event::Accepted, 1);
+            self.hold(entry);
+            return;
+        }
+        self.record_for(&entry, Event::Dropped, 1);
+        self.unplace(entry.id);
+        self.release(entry.id);
     }
 
     /// Internet Identity asked for this one later, or the application's
@@ -651,7 +658,7 @@ impl Store {
             // Internet Identity held it and no channel ever showed it, which is
             // the delivery pipeline's quietest loss. One the app dismissed was
             // not meant to be shown.
-            if !entry.received && !self.is_dismissed(entry.id) {
+            if !entry.received && !entry.opened && !self.is_dismissed(entry.id) {
                 self.record_for(&entry, Event::Dropped, 1);
             }
             self.unplace(entry.id);
@@ -914,15 +921,16 @@ impl Store {
         self.place(entry, slot.kind, at);
     }
 
-    /// Whether a channel reported showing this notification, on the entry a
-    /// batch carried or on the live one a report made while the batch was out
-    /// updated.
-    fn is_received(&self, entry: &Entry) -> bool {
+    /// Whether a channel reported showing or opening this notification, on
+    /// the entry a batch carried or on the live one a report made while the
+    /// batch was out updated.
+    fn has_delivery_evidence(&self, entry: &Entry) -> bool {
         entry.received
+            || entry.opened
             || self.slot_of(entry.id).is_some_and(|slot| {
                 matches!(
                     self.entries.get(&slot.key(entry.id)),
-                    Some(Row::Entry(live)) if live.received
+                    Some(Row::Entry(live)) if live.received || live.opened
                 )
             })
     }
@@ -1629,9 +1637,31 @@ mod tests {
 
         assert!(store.holds(id), "kept for the devices still to pull it");
         assert_eq!(store.backlog(), 0, "nothing left to send");
+        assert_eq!(store.hours()[0].counts.accepted, 1, "and counted as taken");
         store.sweep(30 * HOUR);
         assert!(!store.holds(id), "until it expires");
         assert_eq!(store.hours()[0].counts.dropped, 0);
+    }
+
+    #[test]
+    fn an_open_during_the_second_attempt_settles_it_as_accepted() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10)[0];
+        store.park(first, 0);
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10)[0];
+
+        assert!(store.mark_opened(id), "somebody acts on it mid-call");
+        store.park(second, 30 * HOUR - 1);
+
+        assert!(store.holds(id));
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(store.hours()[0].counts.accepted, 1);
+        store.sweep(30 * HOUR);
+        assert_eq!(dropped(&store), 0, "an open is a delivery");
     }
 
     #[test]

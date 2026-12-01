@@ -160,7 +160,7 @@ do {
 
   let first = o.take(10);
   assert first.size() == 1;
-  assert o.park(first[0], 0);
+  assert o.park(first[0], 0) == null;
 
   // Not due yet, so a flush sees nothing.
   o.promote(HOUR);
@@ -171,7 +171,7 @@ do {
   let second = o.take(10);
   assert second.size() == 1;
   assert second[0].dueAt < second[0].expiresAt;
-  assert not o.park(second[0], 7 * HOUR);
+  assert o.park(second[0], 7 * HOUR) == ?#dropped;
   switch (o.contentOf(id)) { case null {}; case (?_) assert false };
   assert o.backlog() == 0
 };
@@ -251,11 +251,11 @@ do {
 
   let deferred = o.take(10);
   assert deferred.size() == 1;
-  assert o.park(deferred[0], 2 * HOUR);
+  assert o.park(deferred[0], 2 * HOUR) == null;
 
   o.promote(30 * HOUR);
   let last = o.take(10);
-  assert not o.park(last[0], 25 * HOUR)
+  assert o.park(last[0], 25 * HOUR) == ?#dropped
 };
 
 // Accepted content is there for a pull until the notification expires, and
@@ -341,7 +341,7 @@ do {
   let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   let batch = o.take(10);
   o.dismiss(alice, "k");
-  assert o.park(batch[0], 0);
+  assert o.park(batch[0], 0) == null;
 
   o.promote(HOUR);
   let (live, expired) = o.sendable(o.take(10), MINUTE);
@@ -356,7 +356,7 @@ do {
 do {
   let o = Outbox.empty();
   ignore o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0);
-  assert o.park(o.take(10)[0], 0);
+  assert o.park(o.take(10)[0], 0) == null;
   o.promote(HOUR);
   let retry = o.take(10);
   o.dismiss(alice, "k");
@@ -381,13 +381,13 @@ do {
 do {
   let o = Outbox.empty();
   ignore o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0);
-  assert o.park(o.take(10)[0], 0);
+  assert o.park(o.take(10)[0], 0) == null;
   o.promote(30 * HOUR - 1);
   let second = o.take(10);
 
   o.dismiss(alice, "k");
 
-  assert o.park(second[0], 30 * HOUR - 1);
+  assert o.park(second[0], 30 * HOUR - 1) == null;
   assert o.backlog() == 0
 };
 
@@ -413,14 +413,14 @@ do {
 do {
   let o = Outbox.empty();
   let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
-  assert o.park(o.take(10)[0], 0);
+  assert o.park(o.take(10)[0], 0) == null;
 
   ignore o.add(alice, note("y", ?"k", null), 0, HOUR, 1_000_000, MINUTE);
 
   o.promote(HOUR - 1);
   let second = o.take(10);
   assert second[0].retried;
-  assert not o.park(second[0], HOUR - 1);
+  assert o.park(second[0], HOUR - 1) == ?#dropped;
   assert not o.holds(x)
 };
 
@@ -500,7 +500,7 @@ do {
   let o = Outbox.empty();
   ignore o.add(alice, note("one", ?"k", null), 0, MINUTE, 1_000_000, 0);
   let batch = o.take(1);
-  assert o.park(batch[0], 0);
+  assert o.park(batch[0], 0) == null;
 
   ignore o.add(alice, note("two", ?"k", null), 0, 5 * MINUTE, 1_000_000, MINUTE);
   o.promote(MINUTE);
@@ -590,16 +590,17 @@ do {
   assert o.nextDue() == ?HOUR
 };
 
-// A receipt during the second attempt settles it rather than dropping it.
+// A receipt during the second attempt settles it as accepted rather than
+// dropping it.
 do {
   let o = Outbox.empty();
   let notification = id(o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0));
-  assert o.park(o.take(10)[0], 0);
+  assert o.park(o.take(10)[0], 0) == null;
   o.promote(30 * HOUR - 1);
   let second = o.take(10);
 
   assert o.markReceived(notification);
-  assert o.park(second[0], 30 * HOUR - 1);
+  assert o.park(second[0], 30 * HOUR - 1) == ?#accepted;
 
   assert o.holds(notification);
   assert o.backlog() == 0;
@@ -607,19 +608,36 @@ do {
   assert not o.holds(notification)
 };
 
+// An open during the second attempt is evidence too: settled as accepted, and
+// no drop when it expires.
+do {
+  let o = Outbox.empty();
+  let notification = id(o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0));
+  assert o.park(o.take(10)[0], 0) == null;
+  o.promote(30 * HOUR - 1);
+  let second = o.take(10);
+
+  assert o.markOpened(notification);
+  assert o.park(second[0], 30 * HOUR - 1) == ?#accepted;
+
+  assert o.holds(notification);
+  assert o.backlog() == 0;
+  assert o.sweep(30 * HOUR).size() == 0
+};
+
 // A receipt and a dismissal during the final attempt, then a failed reply: the
 // notification leaves the backlog once, and stays readable as dismissed.
 do {
   let o = Outbox.empty();
   let x = id(o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0));
-  assert o.park(o.take(10)[0], 0);
+  assert o.park(o.take(10)[0], 0) == null;
   o.promote(30 * HOUR - 1);
   let second = o.take(10);
   ignore o.add(alice, note("other", ?"o", null), 0, 30 * HOUR, 1_000_000, 30 * HOUR - 1);
 
   assert o.markReceived(x);
   o.dismiss(alice, "k");
-  assert o.park(second[0], 30 * HOUR - 1);
+  assert o.park(second[0], 30 * HOUR - 1) == null;
 
   assert o.backlog() == 1;
   assert dismissed(o, x)

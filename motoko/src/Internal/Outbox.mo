@@ -12,6 +12,7 @@ import Text "mo:core/Text";
 import Time "mo:core/Time";
 import Ids "Ids";
 import LaneQueue "LaneQueue";
+import Metrics "Metrics";
 import Types "../Types";
 
 /// What is waiting to be sent, and what a channel may still pull.
@@ -202,29 +203,33 @@ module {
     place(self, entry, #accepted, entry.expiresAt)
   };
 
-  /// One more attempt, later in the notification's window. `false` when this
-  /// was that attempt and the notification is now dropped, which is the
-  /// caller's to count. One a channel reported showing while its batch was out
-  /// was delivered after all: it is settled as accepted, and its content stays
-  /// until it expires. One the app dismissed is not tried again, and its
+  /// One more attempt, later in the notification's window. Where this was
+  /// that attempt, the notification is given up on, and what that comes to is
+  /// the caller's to count. One the app dismissed is not tried again, and its
   /// cancellation is no drop: its content waits until it expires.
-  public func park(self : State, entry : Entry, now : Time.Time) : Bool {
-    if (not isOutWithBatch(self, entry.id)) return true;
+  public func park(self : State, entry : Entry, now : Time.Time) : ?Metrics.Event {
+    if (not isOutWithBatch(self, entry.id)) return null;
     if (isDismissed(self, entry.id)) {
       hold(self, entry);
-      return true
+      return null
     };
-    if (entry.retried) {
-      if (entry.received) {
-        hold(self, entry);
-        return true
-      };
-      forget(self, entry.id);
-      return false
-    };
+    if (entry.retried) return ?giveUp(self, entry);
     entry.retried := true;
     place(self, entry, #parked, retryAt(now, entry.expiresAt));
-    true
+    null
+  };
+
+  /// No attempt is left. A receipt or an open is evidence a channel showed it,
+  /// so Internet Identity took one of its attempts and the reply was lost: it
+  /// is settled as accepted, and its content stays until it expires. Without
+  /// either, it is dropped. Returns which, for the caller to count.
+  func giveUp(self : State, entry : Entry) : Metrics.Event {
+    if (entry.received or entry.opened) {
+      hold(self, entry);
+      return #accepted
+    };
+    forget(self, entry.id);
+    #dropped
   };
 
   /// Internet Identity asked for this one later, or the application's
@@ -301,7 +306,7 @@ module {
   /// dismissed was not meant to be shown, and is not returned.
   public func sweep(self : State, now : Time.Time) : [Entry] {
     let expired = due(self.accepted, now);
-    let lost = expired.filter<Entry>(func(entry) = not entry.received and not isDismissed(self, entry.id));
+    let lost = expired.filter<Entry>(func(entry) = not entry.received and not entry.opened and not isDismissed(self, entry.id));
     for (entry in expired.values()) {
       forget(self, entry.id)
     };
