@@ -119,7 +119,12 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          event.waitUntil(keep("/index.html", response.clone()));
+          // Only the app's page is the shell; a JSON or manifest document opened
+          // in a tab must not replace it.
+          const isPage =
+            response.headers.get("content-type")?.startsWith("text/html") ===
+            true;
+          if (isPage) event.waitUntil(keep("/index.html", response.clone()));
           return response;
         })
         .catch(
