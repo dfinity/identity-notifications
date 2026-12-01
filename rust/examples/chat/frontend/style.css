@@ -34,8 +34,11 @@
 
   --bg: #fff;
   --surface: #f6f7f9;
-  /* The rail: a step further from the chat than the panels beside it. */
-  --rail-bg: #eceef2;
+  /* The channels: a step darker than the rail. The rail and the people keep
+     the surface, which is the page's theme-color: an installed window paints
+     the title bar behind its controls in it, above the rail on one side and
+     the people on the other, so both run on into it. */
+  --channels-bg: #eef0f3;
   --raised: #fff;
   /* A field with focus: lifted a little, not outlined. */
   --raised-focus: #fff;
@@ -71,8 +74,8 @@
   --aside-room: 96px;
   /* The 46px avatar button with a gutter on each side. */
   --rail-w: calc(46px + 2 * var(--gutter));
-  /* The height of what sits at the foot of each column: the composer's field,
-     the account in the rail, the people panel's button. */
+  /* The height of what sits at the foot of the rail and the chat: your
+     account and the composer's field, which line up. */
   --foot-h: 46px;
 }
 
@@ -91,7 +94,7 @@
 
     --bg: #0f1115;
     --surface: #14171c;
-    --rail-bg: #1b1e24;
+    --channels-bg: #0c0e12;
     --raised: #1a1d23;
     --raised-focus: #22262d;
     --border-focus: #3a404b;
@@ -296,8 +299,8 @@ button:disabled {
 
 /* The rail holds the app's own controls and your account at its foot; the
    channels sit beside it, then the chat, and in a wide window the people at
-   the right. Each takes a shade a step further from the chat's the further
-   it is from it: the colours divide them, not lines. */
+   the right. The rail and the people share the surface, the channels and the
+   chat each take their own: the colours divide them, not lines. */
 .rail {
   display: flex;
   flex-direction: column;
@@ -305,7 +308,7 @@ button:disabled {
   gap: var(--space-3);
   padding-block: calc(env(safe-area-inset-top) + var(--space-3))
     max(var(--gutter), env(safe-area-inset-bottom));
-  background: var(--rail-bg);
+  background: var(--surface);
 }
 
 .rail-btn {
@@ -1276,7 +1279,7 @@ time {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--surface);
+  background: var(--channels-bg);
 }
 
 .panel-head {
@@ -1435,6 +1438,7 @@ time {
   min-height: 0;
   margin: 0;
   padding: var(--space-2);
+  padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
   list-style: none;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1534,23 +1538,6 @@ time {
   line-height: 1.5;
   word-break: break-all;
   user-select: all;
-}
-
-/* A gutter from the bottom, as the composer is, so the two line up. */
-.sidebar-foot {
-  flex-shrink: 0;
-  padding: var(--space-2) var(--space-3)
-    max(var(--gutter), env(safe-area-inset-bottom));
-}
-
-.sidebar-foot:has(.leave[hidden]) {
-  display: none;
-}
-
-.leave {
-  width: 100%;
-  height: var(--foot-h);
-  color: var(--danger);
 }
 
 .stats {
@@ -1852,6 +1839,64 @@ time {
   .dialog-actions .btn {
     flex: 1;
     height: var(--foot-h);
+  }
+}
+
+/* ===== The channel menu ===== */
+
+.channel-menu-btn {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.channel-menu-btn.open {
+  background: var(--pressed);
+  color: var(--text);
+}
+
+.channel-menu-btn .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.menu.channel-menu {
+  width: auto;
+  min-width: 200px;
+  max-width: calc(100vw - 16px);
+  padding: var(--space-1);
+}
+
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 8px var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+
+.menu-item:hover:not(:disabled),
+.menu-item:focus-visible {
+  background: var(--hover);
+}
+
+.menu-item.danger {
+  color: var(--danger);
+}
+
+.menu-item:disabled {
+  opacity: 0.55;
+}
+
+@media (pointer: coarse) {
+  .menu-item {
+    padding-block: 12px;
   }
 }
 

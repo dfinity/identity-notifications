@@ -385,6 +385,20 @@
                 Loading…
               </button>
             </div>
+            <button
+              id="channel-menu-btn"
+              class="icon-btn channel-menu-btn"
+              type="button"
+              popovertarget="channel-menu"
+              aria-label="Channel options"
+              aria-expanded="false"
+              title="Channel options"
+              hidden
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" />
+              </svg>
+            </button>
           </div>
         </header>
 
@@ -538,11 +552,6 @@
             ><span class="sk sk-line w-55"></span>
           </li>
         </ul>
-        <div class="sidebar-foot">
-          <button id="leave" class="btn leave" type="button" hidden>
-            Leave channel
-          </button>
-        </div>
       </aside>
       <div id="scrim" class="scrim"></div>
     </div>
@@ -602,6 +611,12 @@
     <div id="stats-menu" class="menu rail-menu stats-menu" popover>
       <p class="menu-title">Notification stats</p>
       <div id="stats" class="stats" hidden></div>
+    </div>
+
+    <div id="channel-menu" class="menu channel-menu" popover>
+      <button id="leave" class="menu-item danger" type="button">
+        Leave channel
+      </button>
     </div>
 
     <dialog id="create-dialog" class="dialog" aria-labelledby="create-title">

@@ -188,6 +188,8 @@ const nameCountEl = element<HTMLSpanElement>("name-count");
 const joinChannelTitleEl = element<HTMLParagraphElement>("join-channel-title");
 const joinBtn = element<HTMLButtonElement>("join-btn");
 const leaveBtn = element<HTMLButtonElement>("leave");
+const channelMenuBtn = element<HTMLButtonElement>("channel-menu-btn");
+const channelMenu = element<HTMLDivElement>("channel-menu");
 
 /** The size of the sign-in popup: Internet Identity's own screens fit it. */
 const SIGN_IN_POPUP = { width: 600, height: 820 };
@@ -584,7 +586,9 @@ const render = () => {
   joinChannelTitleEl.textContent = `Join #${channel}`;
   joinBtn.disabled = busy || changing;
   joinBtn.textContent = changing ? "Joining…" : "Join channel";
-  leaveBtn.hidden = !signedIn || !joined;
+  // Leaving is all the menu holds, so it shows only for a member.
+  channelMenuBtn.hidden = !signedIn || !joined;
+  if (channelMenuBtn.hidden) hideChannelMenu();
   leaveBtn.disabled = busy || changing;
   leaveBtn.textContent = `Leave #${channel}`;
   createOpenBtn.hidden = !signedIn;
@@ -1841,10 +1845,35 @@ joinBtn.addEventListener("click", () => {
 
 leaveBtn.addEventListener("click", () => {
   const channel = current;
+  hideChannelMenu();
   changeChannels("Not left", async () => {
     await (await write()).leave(channel);
-    closePeople(false);
   });
+});
+
+const hideChannelMenu = () => {
+  try {
+    if (channelMenu.matches(":popover-open")) channelMenu.hidePopover();
+  } catch {
+    // not open
+  }
+};
+
+// Under the button and right-aligned with it, inside the window; the popover
+// itself closes on Escape and on a click outside it.
+channelMenu.addEventListener("beforetoggle", (event) => {
+  if ((event as ToggleEvent).newState !== "open") return;
+  const anchor = channelMenuBtn.getBoundingClientRect();
+  const viewport = document.documentElement.clientWidth;
+  channelMenu.style.top = `${anchor.bottom + 4}px`;
+  channelMenu.style.right = `${Math.max(8, viewport - anchor.right)}px`;
+  channelMenu.style.left = "auto";
+});
+channelMenu.addEventListener("toggle", (event) => {
+  const open = (event as ToggleEvent).newState === "open";
+  channelMenuBtn.classList.toggle("open", open);
+  channelMenuBtn.setAttribute("aria-expanded", String(open));
+  if (open) leaveBtn.focus();
 });
 
 /** Shows or hides the stats, loading them when they show. */
