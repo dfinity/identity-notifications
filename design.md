@@ -16,10 +16,10 @@ both:
   tab), that worker gets the wake-ups, fetches the content as the signed-in
   user, and shows it its own way.
 
-The examples use a made-up chat app, an illustration rather than any real app.
-Its own calls, such as `send` and `mark_read`, are illustrative. Its worker
-draws the sender's avatar from the notification's metadata, and replies inline
-from the notification.
+The examples follow the notification chat at
+https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net, whose code is the Rust example in
+`rust/examples/chat`. Its worker draws the sender's avatar from the
+notification's metadata, and replies inline from the notification.
 
 ## Parties
 
@@ -92,7 +92,7 @@ The content never travels through Internet Identity or the push service.
 
 The app calls `send` and returns at once. The library stores the content,
 collects sends for two seconds, and hands Internet Identity one batch of ids.
-In the made-up chat app, Alice writes in a room, and Bob is notified.
+In the chat, Alice writes in a channel, and Bob is notified.
 
 ```mermaid
 sequenceDiagram
@@ -107,7 +107,7 @@ sequenceDiagram
 
     rect rgba(34,197,94,0.16)
         Alice->>App: send(text), as Alice
-        App->>Lib: send(bob, Notification {<br/>title: "Alice", body: text, url, key,<br/>metadata: [("sender", Text(alice))] })
+        App->>Lib: send(bob, Notification {<br/>title: "Alice in #main", body: text, url: "/", key,<br/>metadata: [("sender", Text(alice)), ("channel", ...)] })
         Lib->>Lib: id = hash(bob, key), or the next unkeyed id<br/>store the content under id, queue the id
     end
     Note over Lib: a timer flushes the queue two seconds later
@@ -236,7 +236,7 @@ sequenceDiagram
     Note over SW: decided as soon as its own notification is in,<br/>with the other answers in by then
     SW->>User: close the other copies the app answered dismissed or expired
     alt live
-        SW->>User: "Chat · Alice", body, the app's icon, under its tag,<br/>replacing a copy in place (Apple's WebKit: closes it first)
+        SW->>User: "Notification chat · Alice in #main", body, the app's icon, under its tag,<br/>replacing a copy in place (Apple's WebKit: closes it first)
     else dismissed
         SW->>User: close its copy, show nothing<br/>(Apple's WebKit: shown again, silently, under its tag)
     else expired
@@ -303,8 +303,8 @@ worker fetches the content as the signed-in user, which the library allows
 because the caller is the recipient. It can then show the notification its own
 way.
 
-The made-up chat app sends the message's author as metadata,
-`[("sender", Text(principal))]`. Its worker draws that author's avatar as the
+The chat sends the message's author and channel as metadata,
+`[("sender", Text(principal)), ("channel", Text(id))]`. Its worker draws that author's avatar as the
 notification's icon, and adds a reply field, so Bob can answer without opening
 the app.
 
@@ -355,7 +355,7 @@ sequenceDiagram
     end
     alt live
         SW->>SW: metadata.sender is Alice: draw her avatar
-        SW->>User: showNotification("Alice", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] }),<br/>replacing a copy in place (Apple's WebKit: closes it first)
+        SW->>User: showNotification("Alice in #main", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] }),<br/>replacing a copy in place (Apple's WebKit: closes it first)
     else dismissed
         SW->>User: close its copy, show nothing<br/>(Apple's WebKit: shown again, silently, under its tag)
     else expired
