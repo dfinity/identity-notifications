@@ -197,7 +197,8 @@ pub fn forget_funnel(name: &str) {
 }
 
 /// This notification no longer needs anyone's attention. One Internet
-/// Identity does not have yet is deleted. One it has stays readable, marked
+/// Identity does not have yet is deleted, unless Internet Identity has an
+/// earlier send under its key. One it has stays readable, marked
 /// [`Content::dismissed`], until it expires, so a device woken for it leaves it
 /// alone instead of showing a stand-in.
 pub fn dismiss(recipient: Principal, key: &str) {
@@ -315,10 +316,22 @@ fn sender_info() -> Option<SenderInfo> {
 /// later or accepted content expires, and no timer at all for an empty outbox. A call in flight carries its
 /// own wake-up, and one already set for later gives way to a nearer one.
 fn arm() {
+    arm_at(with_store(|store| store.next_due()).flatten());
+}
+
+/// Sets the wake-up for when accepted content next expires, and for nothing
+/// waiting: what a flush does while the configuration is broken, since a wake-up
+/// for a waiting entry would come back at once to the same answer. That expiry
+/// is always ahead, because the flush has just swept everything up to now.
+fn arm_for_expiry() {
+    arm_at(with_store(|store| store.next_expiry()).flatten());
+}
+
+fn arm_at(due: Option<u64>) {
     if FLUSHING.with_borrow(|flushing| *flushing) {
         return;
     }
-    let Some(due) = with_store(|store| store.next_due()).flatten() else {
+    let Some(due) = due else {
         return;
     };
 
@@ -347,8 +360,7 @@ async fn flush_once() {
     }
 
     // Expired content goes, and is counted, whatever the configuration. A
-    // flush that stops at a misconfiguration arms nothing: anything waiting
-    // would wake it again at once.
+    // flush that stops at a misconfiguration wakes only for the next expiry.
     let now = time();
     with_store(|store| store.sweep(now));
 
@@ -356,12 +368,14 @@ async fn flush_once() {
         Ok(config) => config,
         Err(why) => {
             note(why, now);
+            arm_for_expiry();
             return;
         }
     };
 
     let Some(sender) = sender(&config) else {
         note(Misconfigured::Sender, now);
+        arm_for_expiry();
         return;
     };
 

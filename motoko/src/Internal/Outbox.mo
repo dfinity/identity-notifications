@@ -56,6 +56,9 @@ module {
     /// it. A device woken for it leaves it alone, and an answer that does not
     /// accept it deletes it.
     var dismissed : Bool;
+    /// Internet Identity has, or is being given, an earlier send under this
+    /// key, so a device woken for that one may still pull this content.
+    hasEarlierDelivery : Bool;
     /// The hour this notification was queued in, which is the hour every step
     /// it takes afterwards is counted in.
     queuedHour : Time.Time;
@@ -132,7 +135,8 @@ module {
   /// without a key takes `keylessId`. `null` when the capacity ceiling refused
   /// it, in which case nothing was evicted and a notification it would have
   /// replaced is as it was, or when its metadata nests deeper than
-  /// `METADATA_DEPTH_LIMIT`. What was evicted to make room and no channel
+  /// `METADATA_DEPTH_LIMIT`. The caller sweeps first, and counts what that
+  /// finds. What was evicted to make room and no channel
   /// showed comes back as `lost`, whether Internet Identity took it or not and
   /// whether or not the app dismissed it.
   public func add(
@@ -148,8 +152,6 @@ module {
       case (?metadata) if (not fitsDepth(metadata, METADATA_DEPTH_LIMIT)) return null;
       case null {}
     };
-
-    ignore sweep(self, now);
 
     let id = switch (notification.key) {
       case (?key) Ids.keyed(recipient, key);
@@ -189,6 +191,7 @@ module {
       case null defaultExpiry
     };
 
+    var hasEarlierDelivery = false;
     switch (self.entries.get(Nat64.compare, id)) {
       case (?entry) {
         // Not yet with Internet Identity, so the entry stands, parked with its
@@ -208,8 +211,10 @@ module {
         // Out with a batch or accepted, so Internet Identity has, or is being
         // given, a notification whose content has just changed. A new send
         // with state of its own replaces that one, and the answer to the
-        // earlier attempt settles nothing.
-        unplace(self, id)
+        // earlier attempt settles nothing. A device woken for the earlier one
+        // may still pull this content.
+        unplace(self, id);
+        hasEarlierDelivery := true
       };
       case null {}
     };
@@ -225,6 +230,7 @@ module {
       var received = false;
       var opened = false;
       var dismissed = false;
+      hasEarlierDelivery;
       queuedHour = now - (now % HOUR);
       funnel = notification.funnel
     };
@@ -250,12 +256,12 @@ module {
   /// One more attempt, later in the notification's window. Where this was
   /// that attempt, the notification is given up on, and what that comes to is
   /// the caller's to count. One the app dismissed is not tried again: Internet
-  /// Identity does not have it, so it is deleted, and its cancellation is no
+  /// Identity does not have it, so it is retired, and its cancellation is no
   /// drop.
   public func park(self : State, entry : Entry, now : Time.Time) : ?Metrics.Event {
     if (not isOutWithBatch(self, entry.id)) return null;
     if (entry.dismissed) {
-      forget(self, entry.id);
+      retire(self, entry);
       return null
     };
     if (entry.retried) return ?giveUp(self, entry);
@@ -283,11 +289,11 @@ module {
   /// does not spend the second attempt, and it waits until the retry time. A
   /// retry at or past its expiry could not be made, so it is given up on now,
   /// and what that comes to is the caller's to count. One the app dismissed is
-  /// not tried again: Internet Identity does not have it, so it is deleted.
+  /// not tried again: Internet Identity does not have it, so it is retired.
   public func defer(self : State, entry : Entry, retryAfter : Time.Time) : ?Metrics.Event {
     if (not isOutWithBatch(self, entry.id)) return null;
     if (entry.dismissed) {
-      forget(self, entry.id);
+      retire(self, entry);
       return null
     };
     if (retryAfter >= entry.expiresAt) return ?giveUp(self, entry);
@@ -296,10 +302,10 @@ module {
   };
 
   /// Nothing was enqueued; the entry goes back unchanged, or, where the app
-  /// dismissed it meanwhile, is deleted.
+  /// dismissed it meanwhile, is retired.
   public func requeue(self : State, entry : Entry, now : Time.Time) {
     if (not isOutWithBatch(self, entry.id)) return;
-    if (entry.dismissed) return forget(self, entry.id);
+    if (entry.dismissed) return retire(self, entry);
     place(self, entry, #waiting, now)
   };
 
@@ -315,12 +321,17 @@ module {
   /// accepted entry's expiry, when its content goes. Nothing held, no answer.
   public func nextDue(self : State) : ?Time.Time {
     if (self.ready.size() > 0) return ?0;
-    switch (self.parked.minEntry(), self.accepted.minEntry()) {
-      case (?((due, _), _), ?((expiry, _), _)) ?Int.min(due, expiry);
+    switch (self.parked.minEntry(), nextExpiry(self)) {
+      case (?((due, _), _), ?expiry) ?Int.min(due, expiry);
       case (?((due, _), _), null) ?due;
-      case (null, ?((expiry, _), _)) ?expiry;
-      case (null, null) null
+      case (null, expiry) expiry
     }
+  };
+
+  /// When the soonest accepted notification expires, and its content goes.
+  public func nextExpiry(self : State) : ?Time.Time = switch (self.accepted.minEntry()) {
+    case (?((expiry, _), _)) ?expiry;
+    case null null
   };
 
   /// Up to `count` entries out of their lanes, out with a batch until
@@ -336,7 +347,7 @@ module {
 
   /// What a batch may still be sent, and what expired before anything could
   /// carry it, which is its cohort losing one. Anything the app has since
-  /// dismissed is neither: it is deleted.
+  /// dismissed is neither: it is retired.
   public func sendable(self : State, batch : [Entry], now : Time.Time) : ([Entry], [Entry]) {
     let live = List.empty<Entry>();
     let expired = List.empty<Entry>();
@@ -345,7 +356,7 @@ module {
       // A dismissal first: one the app cancelled is no drop, whether or not its
       // window has closed since.
       if (entry.dismissed) {
-        forget(self, entry.id)
+        retire(self, entry)
       } else if (entry.expiresAt <= now) {
         forget(self, entry.id);
         expired.add(entry)
@@ -374,19 +385,24 @@ module {
   };
 
   /// The app says this no longer needs anyone's attention. One Internet
-  /// Identity does not have, waiting or parked, is deleted with its content.
+  /// Identity does not have, waiting or parked, is never sent, and is retired.
   /// One it has, or is being given, is marked dismissed: Internet Identity may
   /// wake a device for it, and the device that pulls it leaves it alone rather
   /// than showing it. Its content stays until it expires, or, for one out with
-  /// a batch, until an answer that does not accept it.
+  /// a batch, until an answer that does not accept it retires it.
   public func dismiss(self : State, recipient : Principal, key : Text) {
     let id = Ids.keyed(recipient, key);
     let ?entry = self.entries.get(Nat64.compare, id) else return;
-    if (isOutWithBatch(self, id) or entry.stage == #accepted) {
-      entry.dismissed := true
-    } else {
-      forget(self, id)
-    }
+    entry.dismissed := true;
+    if (not isOutWithBatch(self, id) and queued(entry.stage)) retire(self, entry)
+  };
+
+  /// A dismissed notification that will not be sent: deleted, unless Internet
+  /// Identity has an earlier send under its key, whose devices may still pull
+  /// it. Then its content stays, marked dismissed, until it expires.
+  func retire(self : State, entry : Entry) {
+    let ?live = self.entries.get(Nat64.compare, entry.id) else return;
+    if (live.hasEarlierDelivery) hold(self, live) else forget(self, live.id)
   };
 
   /// Whether this is the first channel to report showing the notification.

@@ -39,7 +39,8 @@
   list, confirms nothing and leaves it reported.
 * Expired content is freed, and counted as dropped where no channel showed it,
   while the configuration is broken too, instead of waiting for it to be
-  fixed.
+  fixed: the outbox still wakes for each accepted notification's expiry, and
+  for nothing else until the configuration works.
 * At the capacity ceiling, a send evicts only what it needs the room of, in
   one order: notifications waiting to be sent or for a later attempt that no
   channel has shown, the lowest urgency first and within it the soonest to
@@ -53,8 +54,9 @@
   as dropped in the hour it was sent, whether or not Internet Identity had
   taken it.
 * `dismiss` deletes a notification Internet Identity does not have yet, waiting
-  to be sent or for a later attempt, content included. One it has stays,
-  marked dismissed, until it expires. One out with a batch is deleted when
+  to be sent or for a later attempt, content included, unless it has an
+  earlier send under the same key, whose devices may still pull the content.
+  One it has stays, marked dismissed, until it expires. One out with a batch is deleted when
   Internet Identity does not accept it, and kept marked dismissed when it does.
 * A notification Internet Identity asks to retry at or past its expiry is
   dropped at once, and counted as dropped, rather than parked for a retry it

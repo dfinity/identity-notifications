@@ -912,4 +912,60 @@ do {
   ignore addId(o, alice, note("y", ?"j", null), 0, 3 * HOUR, 1_000_000, 0);
   assert o.defer(o.take(1)[0], 2 * HOUR) == null;
   assert o.nextDue() == ?HOUR
+};
+
+// A dismissed resend of a key Internet Identity has, accepted or in flight,
+// keeps its content, marked dismissed, until it expires: a device woken for
+// the earlier send may still pull it.
+for (earlier in ["accepted", "in flight"].values()) {
+  let o = Outbox.empty();
+  let x = id(addId(o, alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
+  let batch = o.take(10);
+  if (earlier == "accepted") o.settle(batch[0]);
+
+  ignore addId(o, alice, note("y", ?"k", null), 0, 2 * HOUR, 1_000_000, MINUTE);
+  o.dismiss(alice, "k");
+
+  switch (o.contentOf(x, MINUTE)) {
+    case (?content) {
+      assert content.title == "y";
+      assert content.dismissed
+    };
+    case null assert false
+  };
+  assert o.backlog() == 0;
+  assert o.take(10).size() == 0;
+  assert o.sweep(2 * HOUR).size() == 0;
+  assert not o.holds(x)
+};
+
+// A dismissed resend refused after an earlier delivery keeps its content too.
+do {
+  let o = Outbox.empty();
+  let x = id(addId(o, alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
+  o.settle(o.take(10)[0]);
+  ignore addId(o, alice, note("y", ?"k", null), 0, 2 * HOUR, 1_000_000, MINUTE);
+  let resend = o.take(10);
+
+  o.dismiss(alice, "k");
+  assert o.park(resend[0], MINUTE) == null;
+
+  assert dismissed(o, x);
+  assert o.backlog() == 0
+};
+
+// The next expiry is the soonest accepted one alone.
+do {
+  let o = Outbox.empty();
+  ignore addId(o, alice, note("x", ?"waiting", null), 0, HOUR, 1_000_000, 0);
+  assert o.nextExpiry() == null;
+
+  ignore addId(o, alice, note("x", ?"late", null), 0, 3 * HOUR, 1_000_000, 0);
+  ignore addId(o, alice, note("x", ?"soon", null), 0, 2 * HOUR, 1_000_000, 0);
+  for (entry in o.take(10).values()) {
+    if (entry.expiresAt > HOUR) o.settle(entry) else o.requeue(entry, 0)
+  };
+
+  assert o.nextExpiry() == ?(2 * HOUR);
+  assert o.nextDue() == ?0
 }

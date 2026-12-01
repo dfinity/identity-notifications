@@ -132,6 +132,10 @@ pub struct Entry {
     /// accept it deletes it.
     #[n(11)]
     pub dismissed: bool,
+    /// Internet Identity has, or is being given, an earlier send under this
+    /// key, so a device woken for that one may still pull this content.
+    #[n(12)]
+    pub has_earlier_delivery: bool,
 }
 
 /// When the second attempt a refusal earns is made: late enough to leave the
@@ -187,7 +191,7 @@ enum Row {
 
 /// The most a row encodes to: an entry with every number at its widest and the
 /// longest principal, which `the_widest_row_fits_its_bound` measures.
-const ROW_MAX_BYTES: u32 = 85;
+const ROW_MAX_BYTES: u32 = 86;
 
 impl Storable for Row {
     const BOUND: Bound = Bound::Bounded {
@@ -429,6 +433,7 @@ impl Store {
                 (state.stored_content_bytes + size).saturating_sub(old_size);
         });
 
+        let mut has_earlier_delivery = false;
         match self.slot_of(id).map(|slot| slot.kind) {
             // Not yet with Internet Identity, so the entry stands, parked with
             // its retry state where it was refused: what this send brings is
@@ -440,9 +445,11 @@ impl Store {
             // Out with a batch or accepted, so Internet Identity has, or is
             // being given, a notification whose content has just changed. A
             // new send with state of its own replaces that one, and the answer
-            // to the earlier attempt settles nothing.
+            // to the earlier attempt settles nothing. A device woken for the
+            // earlier one may still pull this content.
             Some(_) => {
                 self.unplace(id);
+                has_earlier_delivery = true;
             }
             None => {}
         }
@@ -460,6 +467,7 @@ impl Store {
             opened: false,
             size,
             dismissed: false,
+            has_earlier_delivery,
         };
         self.place(entry, keys::WAITING, entry.expires_at);
 
@@ -488,14 +496,17 @@ impl Store {
                 Row::Entry(entry) => Some(entry.due_at),
                 _ => None,
             });
-        let expiring = self
-            .entries
+        [parked, self.next_expiry()].into_iter().flatten().min()
+    }
+
+    /// When the soonest accepted notification expires, and its content goes.
+    pub fn next_expiry(&self) -> Option<u64> {
+        self.entries
             .range(EntryKey::accepted_start()..=EntryKey::accepted_expired_by(u64::MAX))
             .find_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry.expires_at),
                 _ => None,
-            });
-        [parked, expiring].into_iter().flatten().min()
+            })
     }
 
     /// Returns parked entries to their lanes once they are due.
@@ -577,14 +588,14 @@ impl Store {
 
     /// One more attempt, later in the notification's window. Where this was
     /// that attempt, the notification is given up on. One the app dismissed is
-    /// not tried again: Internet Identity does not have it, so it is deleted,
+    /// not tried again: Internet Identity does not have it, so it is retired,
     /// and its cancellation is no drop.
     pub fn park(&mut self, mut entry: Entry, now: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
         }
         if self.is_dismissed(entry.id) {
-            self.forget(entry.id);
+            self.retire(entry.id);
             return;
         }
         if entry.retried {
@@ -617,13 +628,13 @@ impl Store {
     /// it does not spend the second attempt, and it waits until the retry
     /// time. A retry at or past its expiry could not be made, so it is given
     /// up on now. One the app dismissed is not tried again: Internet Identity
-    /// does not have it, so it is deleted.
+    /// does not have it, so it is retired.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
         }
         if self.is_dismissed(entry.id) {
-            self.forget(entry.id);
+            self.retire(entry.id);
             return;
         }
         if retry_after >= entry.expires_at {
@@ -635,13 +646,13 @@ impl Store {
     }
 
     /// Nothing was enqueued; the entry goes back unchanged, or, where the app
-    /// dismissed it meanwhile, is deleted.
+    /// dismissed it meanwhile, is retired.
     pub fn requeue(&mut self, mut entry: Entry, now: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
         }
         if self.is_dismissed(entry.id) {
-            self.forget(entry.id);
+            self.retire(entry.id);
             return;
         }
         entry.due_at = now;
@@ -650,7 +661,7 @@ impl Store {
 
     /// What a batch may no longer be sent: anything past its expiry, which
     /// Internet Identity would refuse, and anything the app has since
-    /// dismissed, which is deleted. Only an expiry counts as a drop; a
+    /// dismissed, which is retired. Only an expiry counts as a drop; a
     /// dismissal is the app getting what it asked for.
     pub fn sendable(&mut self, batch: Vec<Entry>, now: u64) -> (Vec<Entry>, usize) {
         let mut live = Vec::with_capacity(batch.len());
@@ -660,7 +671,7 @@ impl Store {
             // A dismissal first: one the app cancelled is no drop, whether or
             // not its window has closed since.
             if self.is_dismissed(entry.id) {
-                self.forget(entry.id);
+                self.retire(entry.id);
             } else if entry.expires_at <= now {
                 // Its window closed with Internet Identity never having taken
                 // it, which is the cohort it came in with losing one.
@@ -701,22 +712,35 @@ impl Store {
     }
 
     /// The app says this no longer needs anyone's attention. One Internet
-    /// Identity does not have, waiting or parked, is deleted with its content.
-    /// One it has, or is being given, is marked dismissed: Internet Identity
+    /// Identity does not have, waiting or parked, is never sent, and is
+    /// retired. One it has, or is being given, is marked dismissed: Internet Identity
     /// may wake a device for it, and the device that pulls it leaves it alone
     /// rather than showing it. Its content stays until it expires, or, for one
-    /// out with a batch, until an answer that does not accept it.
+    /// out with a batch, until an answer that does not accept it retires it.
     pub fn dismiss(&mut self, recipient: Principal, key: &str) {
         let id = ids::keyed(recipient, key);
         let Some((slot, mut entry)) = self.entry_of(id) else {
             return;
         };
-        match slot.kind {
-            keys::WAITING | keys::PARKED => self.forget(id),
-            _ => {
-                entry.dismissed = true;
-                self.entries.insert(slot.key(id), Row::Entry(entry));
-            }
+        entry.dismissed = true;
+        self.entries.insert(slot.key(id), Row::Entry(entry));
+        if slot.kind == keys::WAITING || slot.kind == keys::PARKED {
+            self.retire(id);
+        }
+    }
+
+    /// A dismissed notification that will not be sent: deleted, unless
+    /// Internet Identity has an earlier send under its key, whose devices may
+    /// still pull it. Then its content stays, marked dismissed, until it
+    /// expires.
+    fn retire(&mut self, id: NotificationId) {
+        let Some((_, entry)) = self.entry_of(id) else {
+            return;
+        };
+        if entry.has_earlier_delivery {
+            self.hold(entry);
+        } else {
+            self.forget(id);
         }
     }
 
@@ -1345,6 +1369,7 @@ mod tests {
             opened: true,
             size: u64::MAX,
             dismissed: true,
+            has_earlier_delivery: true,
         });
         let widest_slot = Row::Slot(Slot {
             kind: u8::MAX,
@@ -2873,5 +2898,73 @@ mod tests {
 
         assert_eq!(store.entry_of(id).map(|(_, entry)| entry.size), Some(70));
         assert_eq!(store.stored_content_bytes(), 70);
+    }
+
+    #[test]
+    fn a_dismissed_resend_of_a_key_internet_identity_has_keeps_its_content_until_it_expires() {
+        for earlier in ["accepted", "in flight"] {
+            let mut store = store();
+            let id = store
+                .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+                .unwrap();
+            let batch = store.take(10).pop().unwrap();
+            if earlier == "accepted" {
+                store.settle(&batch);
+            }
+
+            store.add(alice(), note("y", Some("k"), None), 2 * HOUR, ROOMY, MINUTE);
+            store.dismiss(alice(), "k");
+
+            let content = store.content_of(id, MINUTE);
+            assert_eq!(
+                content.as_ref().map(|content| content.title.as_str()),
+                Some("y"),
+                "{earlier}: a device woken for the first send still pulls it"
+            );
+            assert!(content.unwrap().dismissed, "{earlier}");
+            assert_eq!(store.backlog(), 0, "{earlier}: never sent");
+            assert!(store.take(10).is_empty(), "{earlier}");
+            store.sweep(2 * HOUR);
+            assert!(!store.holds(id), "{earlier}: gone once it expires");
+            assert_eq!(dropped(&store), 0, "{earlier}");
+        }
+    }
+
+    #[test]
+    fn a_dismissed_resend_refused_after_an_earlier_delivery_keeps_its_content() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+        store.add(alice(), note("y", Some("k"), None), 2 * HOUR, ROOMY, MINUTE);
+        let resend = store.take(10).pop().unwrap();
+
+        store.dismiss(alice(), "k");
+        store.park(resend, MINUTE);
+
+        assert!(store.content_of(id, MINUTE).unwrap().dismissed);
+        assert_eq!(store.backlog(), 0);
+    }
+
+    #[test]
+    fn the_next_expiry_is_the_soonest_accepted_one_alone() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("waiting"), None), HOUR, ROOMY, 0);
+        assert_eq!(store.next_expiry(), None, "nothing accepted");
+
+        store.add(alice(), note("x", Some("late"), None), 3 * HOUR, ROOMY, 0);
+        store.add(alice(), note("x", Some("soon"), None), 2 * HOUR, ROOMY, 0);
+        for entry in store.take(10) {
+            if entry.expires_at > HOUR {
+                store.settle(&entry);
+            } else {
+                store.requeue(entry, 0);
+            }
+        }
+
+        assert_eq!(store.next_expiry(), Some(2 * HOUR));
+        assert_eq!(store.next_due(), Some(0), "the waiting one is due now");
     }
 }

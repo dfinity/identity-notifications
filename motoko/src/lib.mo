@@ -94,6 +94,9 @@ mixin<system>(state : State.State) {
             countAsk(hour, notification.funnel, #dropped);
             return
           };
+          // Before the add, so a send the ceiling refuses still counts what
+          // expired.
+          countExpired(state.outbox.sweep(now));
           let keylessId = nextUnkeyedId;
           if (notification.key == null) nextUnkeyedId := Ids.keyless(keylessId +% 1);
           let added = state.outbox.add(
@@ -143,6 +146,12 @@ mixin<system>(state : State.State) {
     public func forgetFunnel(name : Text) {
       state.pipeline.forgetFunnel(name)
     }
+  };
+
+  /// What expired with Internet Identity holding it and no channel ever
+  /// showing it, which is the delivery pipeline's quietest loss.
+  func countExpired(expired : [Outbox.Entry]) {
+    for (entry in expired.values()) Flush.count(state.pipeline, entry, #dropped)
   };
 
   /// A step of a notification that has no entry yet: the ask itself.
@@ -234,9 +243,18 @@ mixin<system>(state : State.State) {
   /// empty outbox. A call in
   /// flight carries its own wake-up, and one already set for later gives way to
   /// a nearer one.
-  func arm<system>() {
+  func arm<system>() = armAt<system>(state.outbox.nextDue());
+
+  /// Sets the wake-up for when accepted content next expires, and for nothing
+  /// waiting: what a flush does while the configuration is broken, since a
+  /// wake-up for a waiting entry would come back at once to the same answer.
+  /// That expiry is always ahead, because the flush has just swept everything
+  /// up to now.
+  func armForExpiry<system>() = armAt<system>(state.outbox.nextExpiry());
+
+  func armAt<system>(next : ?Time.Time) {
     if (flushing) return;
-    let ?due = state.outbox.nextDue() else return;
+    let ?due = next else return;
 
     let now = Time.now();
     let soonest = now + COALESCE;
@@ -263,20 +281,18 @@ mixin<system>(state : State.State) {
     if (flushing) return;
 
     // Expired content goes, and is counted, whatever the configuration. A
-    // flush that stops at a misconfiguration arms nothing: anything waiting
-    // would wake it again at once.
+    // flush that stops at a misconfiguration wakes only for the next expiry.
     let now = Time.now();
-    // Internet Identity held them and no channel ever showed them, which is the
-    // delivery pipeline's quietest loss.
-    for (entry in state.outbox.sweep(now).values()) {
-      Flush.count(state.pipeline, entry, #dropped)
-    };
+    countExpired(state.outbox.sweep(now));
 
     let config = switch configured {
-      case (#err(why)) { note(why); return };
+      case (#err(why)) { note(why); return armForExpiry<system>() };
       case (#ok(c)) c
     };
-    let ?signer = sender(config) else { note(#sender); return };
+    let ?signer = sender(config) else {
+      note(#sender);
+      return armForExpiry<system>()
+    };
 
     state.outbox.promote(now);
     let (batch, expired) = state.outbox.sendable(state.outbox.take(state.batchLimit), now);
