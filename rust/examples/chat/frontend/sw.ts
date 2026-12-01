@@ -204,7 +204,7 @@ self.addEventListener("push", (event) => {
       ).fetchNotificationPayload(event);
       const data = payload.options.data as PushNotificationData;
       // Dismissed or expired: nothing to show.
-      if (!data.show) return;
+      if (data.dismissed) return;
       const { title, options } = payload;
       const sender = senderOf(data);
       const icon =
