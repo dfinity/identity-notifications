@@ -107,7 +107,7 @@ sequenceDiagram
 
     rect rgba(34,197,94,0.16)
         Alice->>App: send(text), as Alice
-        App->>Lib: send(bob, Notification {<br/>title: "Alice in #main", body: text, url: "/", key,<br/>metadata: [("sender", Text(alice)), ("channel", ...)] })
+        App->>Lib: send(bob, Notification {<br/>title: "Alice in #35;main", body: text, url: "/", key,<br/>metadata: [("sender", Text(alice)), ("channel", ...)] })
         Lib->>Lib: id = hash(bob, key), or the next unkeyed id<br/>store the content under id, queue the id
     end
     Note over Lib: a timer flushes the queue two seconds later
@@ -236,7 +236,7 @@ sequenceDiagram
     Note over SW: decided as soon as its own notification is in,<br/>with the other answers in by then
     SW->>User: close the other copies the app answered dismissed or expired
     alt live
-        SW->>User: "Notification chat · Alice in #main", body, the app's icon, under its tag,<br/>replacing a copy in place (Apple's WebKit: closes it first)
+        SW->>User: "Notification chat · Alice in #35;main", body, the app's icon, under its tag,<br/>replacing a copy in place (Apple's WebKit: closes it first)
     else dismissed
         SW->>User: close its copy, show nothing<br/>(Apple's WebKit: shown again, silently, under its tag)
     else expired
@@ -355,7 +355,7 @@ sequenceDiagram
     end
     alt live
         SW->>SW: metadata.sender is Alice: draw her avatar
-        SW->>User: showNotification("Alice in #main", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] }),<br/>replacing a copy in place (Apple's WebKit: closes it first)
+        SW->>User: showNotification("Alice in #35;main", { body, tag, icon: avatar,<br/>data: { canisterId, id, url, metadata }, actions: [Reply] }),<br/>replacing a copy in place (Apple's WebKit: closes it first)
     else dismissed
         SW->>User: close its copy, show nothing<br/>(Apple's WebKit: shown again, silently, under its tag)
     else expired
