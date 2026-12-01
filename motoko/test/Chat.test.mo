@@ -1,4 +1,5 @@
 import Array "mo:core/Array";
+import List "mo:core/List";
 import Map "mo:core/Map";
 import Int "mo:core/Int";
 import Nat "mo:core/Nat";
@@ -473,4 +474,19 @@ do {
   assert w.outbox.backlog() == 1;
   assert flush(w, HOUR + 60).sent == 0;
   assert flush(w, 3 * HOUR - 1).accepted == 1
+};
+
+// A batch the configuration refused, whose one-minute retry would land at or
+// past its expiry, is dropped and reported as expired unsent.
+do {
+  let w = world(10);
+  send(w, user(0), message("m", null, ?#seconds 30), HOUR);
+  w.outbox.promote(HOUR);
+  let reported = List.empty<Types.ErrorKind>();
+
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, func(kind, _) = reported.add(kind));
+
+  assert reported.toArray() == [#expiredUnsent];
+  assert w.outbox.backlog() == 0;
+  assert totals(w).dropped == 1
 }

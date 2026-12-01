@@ -92,6 +92,11 @@ pub fn normalize(notification: Notification, origin: &str) -> Normalized {
     }
 }
 
+/// Unicode's own line and paragraph breaks, which a title makes spaces and a
+/// body makes `\n`.
+const LINE_SEPARATOR: char = '\u{2028}';
+const PARAGRAPH_SEPARATOR: char = '\u{2029}';
+
 /// A bidi override or isolate, which can make the text around it read in an
 /// order other than the one it is stored in.
 fn is_bidi_control(character: char) -> bool {
@@ -111,7 +116,7 @@ fn title(given: String, issues: &mut Vec<Issue>) -> String {
                 text.push(' ');
                 is_changed = true;
             }
-            '\n' | '\t' => {
+            '\n' | '\t' | LINE_SEPARATOR | PARAGRAPH_SEPARATOR => {
                 text.push(' ');
                 is_changed = true;
             }
@@ -154,7 +159,7 @@ fn body_text(given: String, issues: &mut Vec<Issue>) -> String {
     while let Some(character) = characters.next() {
         match character {
             '\r' if characters.peek() == Some(&'\n') => {}
-            '\n' => text.push('\n'),
+            '\n' | LINE_SEPARATOR | PARAGRAPH_SEPARATOR => text.push('\n'),
             _ if character.is_control() || is_bidi_control(character) => is_changed = true,
             _ => text.push(character),
         }
@@ -181,11 +186,11 @@ fn body_text(given: String, issues: &mut Vec<Issue>) -> String {
 fn funnel_name(given: String, issues: &mut Vec<Issue>) -> Option<String> {
     let text: String = given
         .chars()
-        .filter(|character| !character.is_control())
+        .filter(|character| !character.is_control() && !is_bidi_control(*character))
         .collect();
     let mut problems = Vec::new();
     if text.len() != given.len() {
-        problems.push("control characters removed".to_string());
+        problems.push("control and bidi characters removed".to_string());
     }
     let count = text.chars().count();
     let text = if count > FUNNEL_LIMIT {
@@ -218,7 +223,7 @@ fn path_or_url(given: String, origin: &str, issues: &mut Vec<Issue>) -> Option<S
     let mut has_space = false;
     let mut has_control = false;
     for character in given.chars() {
-        if character.is_control() {
+        if character.is_control() || is_bidi_control(character) {
             has_control = true;
         } else if character == ' ' {
             has_space = true;
@@ -236,7 +241,7 @@ fn path_or_url(given: String, origin: &str, issues: &mut Vec<Issue>) -> Option<S
         problems.push("spaces percent-encoded");
     }
     if has_control {
-        problems.push("control characters removed");
+        problems.push("control and bidi characters removed");
     }
 
     let origin = origin.trim_end_matches('/');
@@ -458,6 +463,38 @@ mod tests {
 
         assert_eq!(result.notification.title, "one two three fourfive");
         assert_eq!(kinds(&result), vec![ErrorKind::TitleCharacters]);
+    }
+
+    #[test]
+    fn unicode_line_and_paragraph_separators_are_line_breaks() {
+        let title = titled("one\u{2028}two\u{2029}three");
+        assert_eq!(title.notification.title, "one two three");
+        assert_eq!(kinds(&title), vec![ErrorKind::TitleCharacters]);
+
+        let body = normalized(Notification {
+            title: "x".into(),
+            body: Some("one\u{2028}two\u{2029}three".into()),
+            ..Default::default()
+        });
+        assert_eq!(body.notification.body.as_deref(), Some("one\ntwo\nthree"));
+        assert!(body.issues.is_empty(), "a line break is allowed in a body");
+    }
+
+    #[test]
+    fn a_funnel_and_a_url_lose_bidi_controls() {
+        let result = normalized(Notification {
+            title: "x".into(),
+            url: Some("/a\u{202E}b".into()),
+            funnel: Some("spring\u{2066}".into()),
+            ..Default::default()
+        });
+
+        assert_eq!(result.notification.url.as_deref(), Some("/ab"));
+        assert_eq!(result.notification.funnel.as_deref(), Some("spring"));
+        assert_eq!(
+            kinds(&result),
+            vec![ErrorKind::UrlInvalid, ErrorKind::FunnelInvalid]
+        );
     }
 
     #[test]

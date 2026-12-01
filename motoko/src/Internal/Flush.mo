@@ -121,7 +121,9 @@ module {
       // configuration changes: later, without spending the second attempt.
       case (#notAuthorized or #frontendNotListed) {
         for (entry in batch.values()) {
-          countSome(pipeline, entry, outbox.defer(entry, now + MISCONFIGURED_RETRY))
+          let given = outbox.defer(entry, now + MISCONFIGURED_RETRY);
+          if (given == ?#dropped) onError(#expiredUnsent, Metrics.forRecipient(entry.recipient, "a retry was asked for at or past its expiry"));
+          countSome(pipeline, entry, given)
         }
       }
     }

@@ -111,6 +111,13 @@ module {
     code < 0x20 or (code >= 0x7F and code <= 0x9F)
   };
 
+  /// Unicode's own line and paragraph breaks, U+2028 and U+2029, which a
+  /// title makes spaces and a body makes `\n`.
+  func isLineSeparator(character : Char) : Bool {
+    let code = character.toNat32();
+    code == 0x2028 or code == 0x2029
+  };
+
   /// A bidi override or isolate, which can make the text around it read in an
   /// order other than the one it is stored in.
   func isBidiControl(character : Char) : Bool {
@@ -125,7 +132,7 @@ module {
     for (character in given.chars()) {
       if (character == '\n' and afterReturn) {
         // The `\r` before it already made the space.
-      } else if (character == '\r' or character == '\n' or character == '\t') {
+      } else if (character == '\r' or character == '\n' or character == '\t' or isLineSeparator(character)) {
         text #= " ";
         isChanged := true
       } else if (isControl(character) or isBidiControl(character)) {
@@ -162,7 +169,7 @@ module {
       let isReturnBeforeNewline = character == '\r' and index + 1 < characters.size() and characters[index + 1] == '\n';
       if (isReturnBeforeNewline) {
         // The `\n` after it is the line break.
-      } else if (character == '\n') {
+      } else if (character == '\n' or isLineSeparator(character)) {
         text #= "\n"
       } else if (isControl(character) or isBidiControl(character)) {
         isChanged := true
@@ -185,10 +192,10 @@ module {
     var text = "";
     var hasControl = false;
     for (character in given.chars()) {
-      if (isControl(character)) hasControl := true else text #= character.toText()
+      if (isControl(character) or isBidiControl(character)) hasControl := true else text #= character.toText()
     };
     let problems = List.empty<Text>();
-    if (hasControl) problems.add("control characters removed");
+    if (hasControl) problems.add("control and bidi characters removed");
     let count = text.size();
     if (count > FUNNEL_LIMIT) {
       problems.add(count.toText() # " characters, cut to " # FUNNEL_LIMIT.toText());
@@ -214,7 +221,7 @@ module {
     var hasSpace = false;
     var hasControl = false;
     for (character in given.chars()) {
-      if (isControl(character)) {
+      if (isControl(character) or isBidiControl(character)) {
         hasControl := true
       } else if (character == ' ') {
         hasSpace := true;
@@ -226,7 +233,7 @@ module {
       }
     };
     if (hasSpace) problems.add("spaces percent-encoded");
-    if (hasControl) problems.add("control characters removed");
+    if (hasControl) problems.add("control and bidi characters removed");
 
     let ownOrigin = origin.trimEnd(#char '/');
     let ownRest : ?Text = if (ownOrigin == "") null else switch (stripPrefixIgnoringCase(url, ownOrigin)) {

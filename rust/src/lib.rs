@@ -553,6 +553,8 @@ async fn flush() {
     FLUSHING.set(true);
     let outcome = send_batch(sender, &config, &batch).await;
     FLUSHING.set(false);
+    // The answer is counted in the hour it came back in.
+    let now = time();
 
     match &outcome {
         TooMany(limit) => {

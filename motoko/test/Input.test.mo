@@ -55,6 +55,27 @@ do {
   assert kinds(result) == [#titleCharacters]
 };
 
+// Unicode's line and paragraph separators are line breaks: spaces in a title,
+// and kept as `\n` in a body without an error.
+do {
+  let title = Input.normalize(plain("one\u{2028}two\u{2029}three"), ORIGIN);
+  assert title.notification.title == "one two three";
+  assert kinds(title) == [#titleCharacters];
+
+  let body = Input.normalize({ plain("x") with body = ?"one\u{2028}two\u{2029}three" }, ORIGIN);
+  assert body.notification.body == ?"one\ntwo\nthree";
+  assert body.issues.size() == 0
+};
+
+// A funnel and a url lose bidi controls, and say so.
+do {
+  let result = Input.normalize({ plain("x") with url = ?"/a\u{202E}b"; funnel = ?"spring\u{2066}" }, ORIGIN);
+
+  assert result.notification.url == ?"/ab";
+  assert result.notification.funnel == ?"spring";
+  assert kinds(result) == [#urlInvalid, #funnelInvalid]
+};
+
 // A long title is cut at a character, with an ellipsis.
 do {
   let result = Input.normalize(plain(repeat("🍝", 200)), ORIGIN);

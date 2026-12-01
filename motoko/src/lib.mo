@@ -423,6 +423,8 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
       #callFailed("reject code " # debug_show (error.code()) # ": " # error.message())
     };
     flushing := false;
+    // The answer is counted at the time it came back.
+    let answeredAt = Time.now();
 
     switch outcome {
       case (#tooMany(limit)) state.batchLimit := limit;
@@ -439,7 +441,7 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
       state.pipeline,
       batch,
       outcome,
-      now,
+      answeredAt,
       recordError
     );
     arm<system>()

@@ -52,7 +52,8 @@ pub struct Notification {
     /// the same derivation origin, which Internet Identity checks when the
     /// notification is tapped. An absolute url on `notification_origin` is
     /// kept as its path, and `chats/7` is read as `/chats/7`. Spaces and
-    /// characters that are not ASCII are percent-encoded. Any other scheme,
+    /// characters that are not ASCII are percent-encoded, and control
+    /// characters and bidi overrides removed. Any other scheme,
     /// `//host`, or a url past 2048 characters is dropped, so a tap opens the
     /// app's root.
     pub url: Option<String>,
@@ -71,7 +72,8 @@ pub struct Notification {
     /// to read a conversion rate for. A funnel costs a row until it is
     /// forgotten, so a label per notification is an unbounded set of
     /// one-notification funnels. At most 64 characters, longer is cut, and
-    /// control characters are removed; an empty name is no funnel.
+    /// control characters and bidi overrides are removed; an empty name is no
+    /// funnel.
     pub funnel: Option<String>,
     /// Data for the app's own service worker, delivered with the content to the
     /// recipient's devices and never shown by Internet Identity: whatever the
@@ -200,8 +202,9 @@ pub enum ErrorKind {
     /// overrides.
     #[n(4)]
     BodyCharacters,
-    /// The url was no path or `https://` url, or held whitespace or control
-    /// characters. It was fixed, or dropped where it could not be.
+    /// The url was no path or `https://` url, or held whitespace, control
+    /// characters or bidi overrides. It was fixed, or dropped where it could
+    /// not be.
     #[n(5)]
     UrlInvalid,
     /// The url was longer than 2048 characters, and was dropped.
@@ -214,7 +217,7 @@ pub enum ErrorKind {
     #[n(8)]
     ExpiryTooFar,
     /// The funnel was empty, longer than 64 characters, or held control
-    /// characters.
+    /// characters or bidi overrides.
     #[n(9)]
     FunnelInvalid,
     /// The metadata nested more than 8 deep, and was dropped.

@@ -84,8 +84,9 @@
 * `send` checks every field and fixes what does not fit rather than refusing
   the notification: a title is one line of at most 128 characters, a body at
   most 1024, a url at most 2048, a funnel at most 64, longer text is cut with
-  "…", and control characters and bidi overrides are removed. An empty title
-  goes out blank. These bound what one call can store, so code that passes user
+  "…", and control characters and bidi overrides are removed from every text
+  field. Line breaks, Unicode's line and paragraph separators included, become
+  spaces in a title and `\n` in a body. An empty title goes out blank. These bound what one call can store, so code that passes user
   input straight through cannot push other notifications out with one large
   body.
 * A `url` is best given as a path, such as `/chats/7`: the library stores it

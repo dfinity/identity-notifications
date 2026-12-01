@@ -27,7 +27,8 @@ module {
     /// the same derivation origin, which Internet Identity checks when the
     /// notification is tapped. An absolute url on `notification_origin` is
     /// kept as its path, and `chats/7` is read as `/chats/7`. Spaces and
-    /// characters that are not ASCII are percent-encoded. Any other scheme,
+    /// characters that are not ASCII are percent-encoded, and control
+    /// characters and bidi overrides removed. Any other scheme,
     /// `//host`, or a url past 2048 characters is dropped, so a tap opens the
     /// app's root.
     url : ?Text;
@@ -46,7 +47,8 @@ module {
     /// to read a conversion rate for. A funnel costs a row until it is
     /// forgotten, so a label per notification is an unbounded set of
     /// one-notification funnels. At most 64 characters, longer is cut, and
-    /// control characters are removed; an empty name is no funnel.
+    /// control characters and bidi overrides are removed; an empty name is no
+    /// funnel.
     funnel : ?Text;
     /// Data for the app's own service worker, delivered with the content to the
     /// recipient's devices and never shown by Internet Identity: whatever the
@@ -139,8 +141,9 @@ module {
     /// The body held control characters other than line breaks, or bidi
     /// overrides.
     #bodyCharacters;
-    /// The url was no path or `https://` url, or held whitespace or control
-    /// characters. It was fixed, or dropped where it could not be.
+    /// The url was no path or `https://` url, or held whitespace, control
+    /// characters or bidi overrides. It was fixed, or dropped where it could
+    /// not be.
     #urlInvalid;
     /// The url was longer than 2048 characters, and was dropped.
     #urlTooLong;
@@ -149,7 +152,7 @@ module {
     /// `expiresIn` was more than a day, and was cut to a day.
     #expiryTooFar;
     /// The funnel was empty, longer than 64 characters, or held control
-    /// characters.
+    /// characters or bidi overrides.
     #funnelInvalid;
     /// The metadata nested more than 8 deep, and was dropped.
     #metadataTooDeep;

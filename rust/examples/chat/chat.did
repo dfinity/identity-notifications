@@ -95,7 +95,7 @@ type ErrorKind = variant {
   // The title was empty after trimming, and went out blank.
   TitleEmpty;
   // The funnel was empty, longer than 64 characters, or held control
-  // characters.
+  // characters or bidi overrides.
   FunnelInvalid;
   // The batch was larger than Internet Identity takes; the detail has its
   // limit. Sent again in smaller batches.
@@ -117,8 +117,9 @@ type ErrorKind = variant {
   NotAuthorizedSender;
   // `notification_sender` is unset or not a principal.
   SenderUnset;
-  // The url was no path or `https://` url, or held whitespace or control
-  // characters. It was fixed, or dropped where it could not be.
+  // The url was no path or `https://` url, or held whitespace, control
+  // characters or bidi overrides. It was fixed, or dropped where it could
+  // not be.
   UrlInvalid;
 };
 // One kind of error as it was last seen, and how often. Repeats of the same
