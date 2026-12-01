@@ -582,7 +582,7 @@ module {
   /// it: `count` bytes hold `-128 * 256 ** (count - 1)` up to one less than its
   /// magnitude, so the count is the one twice the magnitude takes as a `Nat`.
   public func intBytes(int : Int) : Nat {
-    let magnitude = if (int >= 0) Int.abs(int) else Int.abs(int) - 1;
+    let magnitude = if (int >= 0) Int.abs(int) else Int.abs(int + 1);
     natBytes(2 * magnitude)
   };
 
