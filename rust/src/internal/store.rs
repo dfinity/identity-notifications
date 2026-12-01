@@ -1433,6 +1433,15 @@ mod tests {
         Store::new(manager, MEMORY_IDS, 0)
     }
 
+    /// Every acceptance the store has counted, in whichever hour.
+    fn accepted(store: &Store) -> u64 {
+        store
+            .hours()
+            .iter()
+            .map(|bucket| bucket.counts.accepted)
+            .sum()
+    }
+
     /// Every drop the store has counted, in whichever hour.
     fn dropped(store: &Store) -> u64 {
         store
@@ -1664,7 +1673,7 @@ mod tests {
 
         assert!(store.holds(id), "kept for the devices still to pull it");
         assert_eq!(store.backlog(), 0, "nothing left to send");
-        assert_eq!(store.hours()[0].counts.accepted, 1, "and counted as taken");
+        assert_eq!(accepted(&store), 1, "and counted as taken");
         store.sweep(30 * HOUR);
         assert!(!store.holds(id), "until it expires");
         assert_eq!(store.hours()[0].counts.dropped, 0);
@@ -1676,17 +1685,17 @@ mod tests {
         let id = store
             .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
             .unwrap();
-        let first = store.take(10)[0];
+        let first = store.take(10).pop().unwrap();
         store.park(first, 0);
         store.promote(30 * HOUR - 1);
-        let second = store.take(10)[0];
+        let second = store.take(10).pop().unwrap();
 
         assert!(store.mark_opened(id), "somebody acts on it mid-call");
         store.park(second, 30 * HOUR - 1);
 
         assert!(store.holds(id));
         assert_eq!(store.backlog(), 0);
-        assert_eq!(store.hours()[0].counts.accepted, 1);
+        assert_eq!(accepted(&store), 1);
         store.sweep(30 * HOUR);
         assert_eq!(dropped(&store), 0, "an open is a delivery");
     }
@@ -2389,10 +2398,10 @@ mod tests {
         let id = store
             .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
             .unwrap();
-        let first = store.take(10)[0];
+        let first = store.take(10).pop().unwrap();
         store.park(first, 0);
         store.promote(30 * HOUR - 1);
-        let second = store.take(10)[0];
+        let second = store.take(10).pop().unwrap();
         store.add(
             alice(),
             note("other", Some("o"), None),
