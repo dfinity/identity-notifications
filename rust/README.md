@@ -125,8 +125,8 @@ principal, and what is queued goes out under the new frontend.
 Decide in your canister before calling `send`. While a page is visible,
 focused and in use (input in the last minute), it tells your canister every 5
 seconds what it shows. Skip `send` about that to a recipient whose last report
-is under 10 seconds old, and call `dismiss` in the same call that records the
-report.
+is under 10 seconds old. The report only records the time; `dismiss` belongs
+in the call that records what the person has read.
 
 ## Upgrades
 
