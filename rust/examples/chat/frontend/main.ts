@@ -576,9 +576,11 @@ const render = () => {
   const channel = channelName();
   textEl.disabled = !(signedIn && joined);
   textEl.placeholder = signedIn
-    ? joined
-      ? `Message #${channel}`
-      : "Join to write here"
+    ? view === undefined
+      ? "Loading…"
+      : joined
+        ? `Message #${channel}`
+        : "Join to write here"
     : "Sign in to chat";
   chatEl.classList.toggle(
     "not-member",
@@ -1215,11 +1217,25 @@ const drawCached = () => {
   if (open !== undefined) views.set(open.id, open);
   if (open?.id === current) {
     view = open;
+    joined = isMemberOf(open);
     names = new Map(open.names.map(([who, name]) => [who.toText(), name]));
   }
   drawChannels();
   draw();
   render();
+};
+
+/**
+ * Whether the signed-in identity is in the channel. The auth client knows who
+ * is signed in from the moment it is made, so a cached channel answers this
+ * as well as a live one.
+ */
+const isMemberOf = (shown: ChannelView): boolean => {
+  const principal = me()?.toText();
+  return (
+    principal !== undefined &&
+    shown.members.some((member) => member.who.toText() === principal)
+  );
 };
 
 const renderChannels = (channels: ChannelSummary[]) => {
@@ -1233,10 +1249,7 @@ const renderChannel = (shown: ChannelView) => {
   if (shown.id !== current) return;
   view = shown;
   cache();
-  const principal = me()?.toText();
-  joined =
-    principal !== undefined &&
-    shown.members.some((member) => member.who.toText() === principal);
+  joined = isMemberOf(shown);
   if (shown.read_up_to > markedAt) markedAt = shown.read_up_to;
   names = new Map(shown.names.map(([who, name]) => [who.toText(), name]));
   settle(shown);
@@ -2570,12 +2583,14 @@ const start = async () => {
     textEl.focus();
   }
   // Somebody still signed in from an earlier visit arrives as on a sign-in,
-  // which puts them in the main channel if this is their first.
+  // which puts them in the main channel if this is their first. The channels
+  // are read meanwhile rather than after: arriving again changes nothing, and
+  // the update call would hold up the first live read by seconds.
   if (client.isAuthenticated()) {
-    await write()
+    void write()
       .then((chat) => chat.arrive())
+      .then(refresh)
       .catch((error) => showStatus(describe(error)));
-
     void refreshDevice();
   }
   await refresh();
