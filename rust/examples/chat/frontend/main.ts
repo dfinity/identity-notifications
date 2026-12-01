@@ -7,6 +7,7 @@
 import {
   AuthClient,
   NotificationsUnsupportedError,
+  type PushNotificationData,
   type SameDeviceLinkStatus,
 } from "@icp-sdk/auth/client";
 import {
@@ -33,10 +34,11 @@ import {
   type NotificationConfig,
   type NotificationStats,
   DRAFT_PARAM,
-  identityProviderFromCookie,
+  type OpenChannelRequest,
+  configFromCookie,
+  CONFIG_CACHE,
+  CONFIG_KEY,
   MAINNET_II_CANISTER_ID,
-  PROVIDER_CACHE,
-  PROVIDER_KEY,
   MAIN,
 } from "./canister";
 import {
@@ -47,35 +49,11 @@ import {
   short,
 } from "./avatar";
 
-/**
- * This app's canister. Served from the canister, the page says so (the
- * canister writes its id into the page it serves) and so does the host
- * (`<id>.icp0.io`, `<id>.localhost`); the dev server is told instead, with
- * `?canisterId=` or `VITE_CANISTER_ID`.
- */
-const canisterId = (): Principal => {
-  const candidates = [
-    new URLSearchParams(location.search).get("canisterId"),
-    import.meta.env.VITE_CANISTER_ID,
-    document.querySelector<HTMLMetaElement>('meta[name="canister-id"]')
-      ?.content,
-    location.hostname.split(".")[0],
-  ];
-  for (const candidate of candidates) {
-    if (candidate === null || candidate === undefined) continue;
-    try {
-      return Principal.fromText(candidate);
-    } catch {
-      // not a principal, try the next
-    }
-  }
-  throw new Error(
-    "Which canister? Open the page from it, or pass ?canisterId=<id>.",
-  );
-};
+/** What the canister configures the page with, in the cookie it serves it with. */
+const appConfig = configFromCookie();
 
 const actorFor = (identity?: Identity): Promise<ChatService> =>
-  actorOf(canisterId(), identity);
+  actorOf(appConfig, identity);
 
 // ===== The name Internet Identity may hand over =====
 
@@ -208,14 +186,11 @@ const centredPopupFeatures = (): string => {
 
 const inBrowserTab = () => window.matchMedia("(display-mode: browser)").matches;
 
-/** The Internet Identity the canister names in the cookie it serves the page with. */
-const identityProvider = identityProviderFromCookie();
-
 const clientOptions = () =>
   inBrowserTab()
-    ? authClientOptions(identityProvider)
+    ? authClientOptions(appConfig)
     : {
-        ...authClientOptions(identityProvider),
+        ...authClientOptions(appConfig),
         windowOpenerFeatures: centredPopupFeatures(),
       };
 
@@ -792,11 +767,8 @@ const readMarks = new Map<ChannelId, bigint>();
  * A channel's unread count as the list shows it: none where this page has
  * read up to its newest message, else what the canister counted.
  */
-const unreadOf = (channel: ChannelSummary): bigint => {
-  const newest = channel.newest_at[0];
-  const read = readMarks.get(channel.id) ?? 0n;
-  return newest !== undefined && read >= newest ? 0n : channel.unread;
-};
+const unreadOf = (channel: ChannelSummary): bigint =>
+  (readMarks.get(channel.id) ?? 0n) >= channel.newest_seq ? 0n : channel.unread;
 
 /**
  * Records a mark the canister took: in the list of channels and the channel
@@ -815,6 +787,32 @@ const recordRead = (id: ChannelId, upTo: bigint) => {
     channel.id === id ? { ...channel, unread: unreadOf(channel) } : channel,
   );
   cache();
+  void closeShown(id, upTo);
+};
+
+/**
+ * Closes this device's notifications for a channel up to a message just
+ * marked read. The canister's dismissal keeps them from being shown again;
+ * one already shown stays until something closes it, and on another device
+ * that is its next wake-up.
+ */
+const closeShown = async (id: ChannelId, upTo: bigint) => {
+  if (!canUseOwnServiceWorker) return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    for (const shown of (await registration?.getNotifications()) ?? []) {
+      const metadata = (shown.data as PushNotificationData | null)?.metadata;
+      if (
+        metadata?.channel === String(id) &&
+        typeof metadata.seq === "string" &&
+        BigInt(metadata.seq) <= upTo
+      ) {
+        shown.close();
+      }
+    }
+  } catch {
+    // left to the next read, or to the person
+  }
 };
 
 /** The open channel's name, from whichever read of it came last. */
@@ -927,15 +925,8 @@ interface Entry {
 }
 
 /** Keys for a channel's messages that hold from one read to the next. */
-const keysOf = (messages: Message[]): string[] => {
-  const seen = new Map<string, number>();
-  return messages.map((message) => {
-    const base = `${message.at}:${message.from.toText()}`;
-    const repeat = seen.get(base) ?? 0;
-    seen.set(base, repeat + 1);
-    return `${base}:${repeat}`;
-  });
-};
+const keysOf = (messages: Message[]): string[] =>
+  messages.map((message) => String(message.seq));
 
 /**
  * Drops the sent messages the channel now holds, which it shows in their
@@ -1304,7 +1295,7 @@ const drawCached = () => {
   if (open?.id === current) {
     view = open;
     joined = isMemberOf(open);
-    markedAt = open.read_up_to;
+    markedUpTo = open.read_up_to;
     names = new Map(open.names.map(([who, name]) => [who.toText(), name]));
   }
   drawChannels();
@@ -1339,7 +1330,7 @@ const renderChannel = (shown: ChannelView) => {
   view = shown;
   cache();
   joined = isMemberOf(shown);
-  if (shown.read_up_to > markedAt) markedAt = shown.read_up_to;
+  if (shown.read_up_to > markedUpTo) markedUpTo = shown.read_up_to;
   names = new Map(shown.names.map(([who, name]) => [who.toText(), name]));
   settle(shown);
   draw();
@@ -1381,7 +1372,7 @@ const openChannel = (id: ChannelId, replace = false) => {
   pinned = true;
   shownKeys = new Set();
   shownView = "";
-  markedAt = view?.read_up_to ?? 0n;
+  markedUpTo = view?.read_up_to ?? 0n;
   jumpBtn.hidden = true;
   if (view === undefined) {
     messagesEl.innerHTML = skeleton;
@@ -1466,7 +1457,8 @@ const configLines = (
       warning: true,
     });
   }
-  const signsInAt = identityProvider?.canisterId ?? MAINNET_II_CANISTER_ID;
+  const signsInAt =
+    appConfig.identityProvider?.canisterId ?? MAINNET_II_CANISTER_ID;
   if (sender !== undefined && sender.toText() !== signsInAt) {
     lines.push({
       text: `This page signs in at Internet Identity ${signsInAt}, which is not the one the canister sends through: consent given at one is unknown to the other.`,
@@ -2204,11 +2196,11 @@ offerDismissBtn.addEventListener("click", () => {
 // ===== Reading a channel =====
 
 /**
- * The time of the newest message this identity has read in the open channel,
- * as the canister keeps it for all its devices and as this page has since
- * marked.
+ * The number of the newest message this identity has read in the open
+ * channel, as the canister keeps it for all its devices and as this page has
+ * since marked.
  */
-let markedAt = 0n;
+let markedUpTo = 0n;
 /** The channels with a mark in flight, one at a time each. */
 const marking = new Set<ChannelId>();
 
@@ -2228,7 +2220,7 @@ const openUnread = (): number => {
   return view === undefined || !joined
     ? 0
     : view.messages.filter(
-        (message) => message.from.toText() !== mine && message.at > markedAt,
+        (message) => message.from.toText() !== mine && message.seq > markedUpTo,
       ).length;
 };
 
@@ -2277,16 +2269,17 @@ const markRead = () => {
   }
   const mine = me()?.toText();
   const newest = view.messages.reduce<bigint | undefined>(
-    (latest, message) => (message.from.toText() === mine ? latest : message.at),
+    (latest, message) =>
+      message.from.toText() === mine ? latest : message.seq,
     undefined,
   );
-  if (newest === undefined || newest <= markedAt) return;
+  if (newest === undefined || newest <= markedUpTo) return;
   const channel = view.id;
   marking.add(channel);
   void signedActor()
     .then((chat) => chat.mark_read(channel, [newest]))
     .then(() => {
-      if (channel === current && newest > markedAt) markedAt = newest;
+      if (channel === current && newest > markedUpTo) markedUpTo = newest;
       recordRead(channel, newest);
       renderUnread();
     })
@@ -2756,11 +2749,33 @@ const takeDraft = () => {
   if (draft === null) return;
   url.searchParams.delete(DRAFT_PARAM);
   history.replaceState(null, "", url);
-  textEl.value = draft;
+  putDraft(draft);
+};
+
+/** Puts a reply that could not be sent in the composer, after anything typed there. */
+const putDraft = (draft: string) => {
+  const typed = textEl.value.trimEnd();
+  textEl.value = typed === "" ? draft : `${typed}\n${draft}`;
+  fitText();
+  render();
   showStatus(
     "Your reply could not be sent from the notification: send it here.",
   );
 };
+
+/** A notification clicked while this page is open shows its channel here. */
+if (canUseOwnServiceWorker) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const request = event.data as OpenChannelRequest | null;
+    if (request?.type !== "open-channel" || !/^\d+$/.test(request.channel)) {
+      return;
+    }
+    openChannel(BigInt(request.channel));
+    closeChannels(false);
+    closePeople(false);
+    if (request.draft !== null) putDraft(request.draft);
+  });
+}
 
 /** Records the colour scheme for the service worker's avatars. */
 const darkScheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -2777,21 +2792,19 @@ const recordScheme = () => {
 };
 darkScheme.addEventListener("change", recordScheme);
 
-/** Records the Internet Identity for the service worker, which cannot read the cookie. */
-const recordProvider = () =>
+/** Records the configuration for the service worker, which cannot read the cookie. */
+const recordConfig = () =>
   caches
-    .open(PROVIDER_CACHE)
+    .open(CONFIG_CACHE)
     .then((cache) =>
-      cache.put(
-        PROVIDER_KEY,
-        new Response(JSON.stringify(identityProvider ?? null)),
-      ),
+      cache.put(CONFIG_KEY, new Response(JSON.stringify(appConfig))),
     )
     .catch(() => undefined);
 
 const start = async () => {
-  // Before the worker can run: it signs in with what this records.
-  await recordProvider();
+  // Before the worker can run: it reaches the canister and signs in with
+  // what this records.
+  await recordConfig();
   if (canUseOwnServiceWorker) {
     navigator.serviceWorker
       .register("/sw.js")

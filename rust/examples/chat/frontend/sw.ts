@@ -14,13 +14,14 @@ import {
 } from "./avatar";
 import {
   actorFor,
+  type AppConfig,
   authClientOptions,
   channelAt,
   type ChannelId,
+  CONFIG_CACHE,
+  CONFIG_KEY,
   DRAFT_PARAM,
-  type IdentityProvider,
-  PROVIDER_CACHE,
-  PROVIDER_KEY,
+  type OpenChannelRequest,
 } from "./canister";
 
 declare const self: ServiceWorkerGlobalScope;
@@ -70,24 +71,27 @@ const showReplied = async (notification: Notification, text: string) => {
 };
 
 /**
- * Signs in at the Internet Identity the page recorded, from the cookie the
- * canister serves it with; mainnet's where it recorded none. Made once.
+ * The configuration the page recorded from the cookie the canister serves it
+ * with: the canister, the root key, the Internet Identity. The worker only
+ * runs once the page has registered it, after recording this.
  */
+const config = (): Promise<AppConfig> =>
+  caches
+    .open(CONFIG_CACHE)
+    .then((cache) => cache.match(CONFIG_KEY))
+    .then((recorded) => {
+      if (recorded === undefined) {
+        throw new Error("the page has not recorded its configuration");
+      }
+      return recorded.json() as Promise<AppConfig>;
+    });
+
+/** Signs in as the page does. Made once. */
 let client: Promise<AuthClient> | undefined;
 const authClient = (): Promise<AuthClient> =>
-  (client ??= caches
-    .open(PROVIDER_CACHE)
-    .then((cache) => cache.match(PROVIDER_KEY))
-    .then((recorded) => recorded?.json() as Promise<IdentityProvider | null>)
-    .catch(() => null)
-    .then(
-      (provider) => new AuthClient(authClientOptions(provider ?? undefined)),
-    ));
-
-const canisterId = (): Principal =>
-  Principal.fromText(
-    import.meta.env.VITE_CANISTER_ID ?? self.location.hostname.split(".")[0]!,
-  );
+  (client ??= config().then(
+    (recorded) => new AuthClient(authClientOptions(recorded)),
+  ));
 
 self.addEventListener("install", () => {
   void self.skipWaiting();
@@ -220,37 +224,75 @@ self.addEventListener("push", (event) => {
   );
 });
 
-/** Focuses an open tab of the app, or opens one, at `url`. */
-const openApp = async (url: string) => {
-  const [tab] = await self.clients.matchAll({ type: "window" });
-  if (tab === undefined) {
-    await self.clients.openWindow(url);
+/**
+ * Shows the channel in the app: in an open page, in place, so nothing typed
+ * there is lost, with the reply that could not be sent, if any; in a new
+ * window where none is open.
+ */
+const openApp = async (
+  url: string,
+  channel: ChannelId,
+  draft: string | null,
+) => {
+  const [page] = await self.clients.matchAll({
+    type: "window",
+    includeUncontrolled: true,
+  });
+  if (page === undefined) {
+    const opening = new URL(url);
+    if (draft !== null) opening.searchParams.set(DRAFT_PARAM, draft);
+    await self.clients.openWindow(opening.href);
     return;
   }
-  await tab.focus();
-  // Navigating reloads the page, which would lose a half-typed message.
-  if (tab.url !== url) await tab.navigate(url);
+  await page.focus();
+  const request: OpenChannelRequest = {
+    type: "open-channel",
+    channel: String(channel),
+    draft,
+  };
+  page.postMessage(request);
 };
+
+/** The notification's metadata, as the canister wrote it. */
+const metadataOf = (notification: Notification) =>
+  (notification.data as PushNotificationData | null)?.metadata;
 
 /**
  * The channel a notification is about: the metadata's `channel`, or else the
  * one its link opens.
  */
 const channelOf = (notification: Notification, url: string): ChannelId => {
-  const data = notification.data as PushNotificationData | null;
-  const channel = data?.metadata?.channel;
+  const channel = metadataOf(notification)?.channel;
   if (typeof channel === "string" && /^\d+$/.test(channel)) {
     return BigInt(channel);
   }
   return channelAt(new URL(url).pathname);
 };
 
-/** Sends the reply as the signed-in user, and marks the channel read. */
-const sendReply = async (channel: ChannelId, text: string) => {
+/** The message a notification shows, by its number in the channel. */
+const seqOf = (notification: Notification): bigint | undefined => {
+  const seq = metadataOf(notification)?.seq;
+  return typeof seq === "string" && /^\d+$/.test(seq) ? BigInt(seq) : undefined;
+};
+
+/**
+ * Sends the reply as the signed-in user, then marks the channel read up to
+ * the message the notification showed, and no further: a message that came
+ * in since was not seen. The reply is sent once `send` returns; marking read
+ * after it is best-effort, and its failure is no reason to offer the reply
+ * again.
+ */
+const sendReply = async (
+  channel: ChannelId,
+  seen: bigint | undefined,
+  text: string,
+) => {
   const identity = await (await authClient()).getIdentity();
-  const chat = await actorFor(canisterId(), identity);
+  const chat = await actorFor(await config(), identity);
   await chat.send(channel, text);
-  await chat.mark_read(channel, []);
+  if (seen !== undefined) {
+    await chat.mark_read(channel, [seen]).catch(() => undefined);
+  }
 };
 
 self.addEventListener("notificationclick", (event: NotificationReplyEvent) => {
@@ -263,22 +305,21 @@ self.addEventListener("notificationclick", (event: NotificationReplyEvent) => {
       const url =
         (event.notification.data as { url?: string } | null)?.url ??
         self.registration.scope;
+      const channel = channelOf(event.notification, url);
       const text = event.reply?.trim() ?? "";
       if (event.action === REPLY && text !== "") {
         // Where the reply cannot be sent, the app opens with it in the
         // composer, so it is not lost.
-        await sendReply(channelOf(event.notification, url), text).then(
+        await sendReply(channel, seqOf(event.notification), text).then(
           () => showReplied(event.notification, text),
           async () => {
             event.notification.close();
-            const draft = new URL(url);
-            draft.searchParams.set(DRAFT_PARAM, text);
-            await openApp(draft.href);
+            await openApp(url, channel, text);
           },
         );
       } else {
         event.notification.close();
-        await openApp(url);
+        await openApp(url, channel, null);
       }
       await opened;
     })(),

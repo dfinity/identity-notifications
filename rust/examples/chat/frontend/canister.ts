@@ -1,11 +1,11 @@
-// What the page and the service worker share: how to learn which Internet
-// Identity to sign in with, this app's canister, its interface, and where a channel opens.
+// What the page and the service worker share: where the app's configuration
+// comes from, this app's canister and its interface, and where a channel opens.
 
 import type { AuthClientCreateOptions } from "@icp-sdk/auth/client";
 import { Actor, HttpAgent, type Identity } from "@icp-sdk/core/agent";
 import { safeGetCanisterEnv } from "@icp-sdk/core/agent/canister-env";
 import { IDL } from "@icp-sdk/core/candid";
-import type { Principal } from "@icp-sdk/core/principal";
+import { Principal } from "@icp-sdk/core/principal";
 
 // ===== Configuration =====
 
@@ -18,44 +18,78 @@ export interface IdentityProvider {
 /** Where the auth client signs in when it is not told otherwise. */
 export const MAINNET_II_CANISTER_ID = "rdmx6-jaaaa-aaaaa-aaadq-cai";
 
-/** The app's canister variables the page reads, as `icp.yaml` names them. */
+/**
+ * What the page and its worker are configured with: the canister and the
+ * network's root key, as the canister names them in the `ic_env` cookie it
+ * serves the page with, and the Internet Identity its `PUBLIC_II_*`
+ * variables name. Nothing is set at build time.
+ */
+export interface AppConfig {
+  /** This app's canister, as text; none where the page was not told. */
+  canisterId: string | null;
+  /** The network's root key, as hex; none where it has to be fetched. */
+  rootKey: string | null;
+  /** None for mainnet's. */
+  identityProvider: IdentityProvider | null;
+}
+
+/** The cookie's variables the page reads, as `icp.yaml` and icp-cli name them. */
 interface AppEnv {
+  readonly "PUBLIC_CANISTER_ID:notification_chat"?: string;
   readonly PUBLIC_II_CANISTER_ID?: string;
   readonly PUBLIC_II_AUTHORIZE_URL?: string;
 }
 
+const hex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
 /**
- * The Internet Identity the canister's `PUBLIC_II_*` variables name, from the
- * `ic_env` cookie the canister serves the page with. None where the cookie is
- * absent, as from the dev server, or either variable is unset.
+ * The configuration in the `ic_env` cookie. The dev server serves no cookie:
+ * there the canister comes from `?canisterId=`, the root key is fetched, and
+ * the page signs in at mainnet's Internet Identity.
  */
-export const identityProviderFromCookie = (): IdentityProvider | undefined => {
+export const configFromCookie = (): AppConfig => {
   const env = safeGetCanisterEnv<AppEnv>();
-  const canisterId = env?.PUBLIC_II_CANISTER_ID;
+  const canisterId =
+    env?.["PUBLIC_CANISTER_ID:notification_chat"] ??
+    new URLSearchParams(location.search).get("canisterId");
+  const iiCanisterId = env?.PUBLIC_II_CANISTER_ID;
   const authorizeUrl = env?.PUBLIC_II_AUTHORIZE_URL;
-  return canisterId === undefined || authorizeUrl === undefined
-    ? undefined
-    : { canisterId, authorizeUrl };
+  return {
+    canisterId,
+    rootKey: env === undefined ? null : hex(env.IC_ROOT_KEY),
+    identityProvider:
+      iiCanisterId === undefined || authorizeUrl === undefined
+        ? null
+        : { canisterId: iiCanisterId, authorizeUrl },
+  };
 };
 
 /**
- * Where the page records the Internet Identity for its service worker, which
- * cannot read cookies: a cache entry holding it as JSON, or `null` for
- * mainnet's.
+ * Where the page records its configuration for its service worker, which
+ * cannot read cookies: a cache entry holding it as JSON.
  */
-export const PROVIDER_CACHE = "identity-provider";
-export const PROVIDER_KEY = "/__identity-provider";
+export const CONFIG_CACHE = "config";
+export const CONFIG_KEY = "/__config";
 
-const isLocalHost = (): boolean =>
-  location.hostname === "localhost" ||
-  location.hostname === "127.0.0.1" ||
-  location.hostname.endsWith(".localhost");
+const bytesOf = (text: string): Uint8Array =>
+  Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
-/** Off mainnet the root key has to be fetched, or every certificate fails. */
-const fetchRootKey =
-  import.meta.env.VITE_FETCH_ROOT_KEY === undefined
-    ? isLocalHost()
-    : import.meta.env.VITE_FETCH_ROOT_KEY === "1";
+/** How an agent trusts the network: the root key given, or fetched without one. */
+const rootKeyOptions = (config: AppConfig) =>
+  config.rootKey === null
+    ? { shouldFetchRootKey: true }
+    : { rootKey: bytesOf(config.rootKey) };
+
+/** This app's canister, or why there is none. */
+export const canisterOf = (config: AppConfig): Principal => {
+  if (config.canisterId === null) {
+    throw new Error(
+      "Which canister? Open the page from it, or pass ?canisterId=<id>.",
+    );
+  }
+  return Principal.fromText(config.canisterId);
+};
 
 // ===== The canister's interface =====
 
@@ -70,6 +104,8 @@ export interface Member {
 }
 
 export interface Message {
+  /** Its place in the channel: read positions are kept in these. */
+  seq: bigint;
   from: Principal;
   at: bigint;
   text: string;
@@ -83,7 +119,8 @@ export interface ChannelSummary {
   /** When the channel is deleted; none for the main channel. */
   expires_at: [] | [bigint];
   member_count: bigint;
-  newest_at: [] | [bigint];
+  /** The newest message's number; zero for none yet. */
+  newest_seq: bigint;
   is_member: boolean;
   /** Messages from others after the caller's read position. */
   unread: bigint;
@@ -99,7 +136,7 @@ export interface ChannelView {
   messages: Message[];
   /** The claimed names of the members and of whoever wrote a message. */
   names: [Principal, string][];
-  /** The time of the newest message the caller has read; zero for none. */
+  /** The number of the newest message the caller has read; zero for none. */
   read_up_to: bigint;
 }
 
@@ -141,8 +178,9 @@ export interface ChatService {
   leave: (channel: ChannelId) => Promise<void>;
   send: (channel: ChannelId, text: string) => Promise<void>;
   /**
-   * Read up to the message at this time, or up to now where absent. The
-   * notification is dismissed unless a newer message from someone else came in.
+   * Read up to the message with this number, or up to the newest where
+   * absent. The notification is dismissed unless a newer message from
+   * someone else came in.
    */
   mark_read: (channel: ChannelId, upTo: [] | [bigint]) => Promise<void>;
   /** This page shows the channel: a new message there does not notify. */
@@ -157,6 +195,7 @@ export interface ChatService {
 
 const MemberType = IDL.Record({ who: IDL.Principal, joined_at: IDL.Nat64 });
 const MessageType = IDL.Record({
+  seq: IDL.Nat64,
   from: IDL.Principal,
   at: IDL.Nat64,
   text: IDL.Text,
@@ -168,7 +207,7 @@ export const ChannelSummaryType = IDL.Record({
   created_at: IDL.Nat64,
   expires_at: IDL.Opt(IDL.Nat64),
   member_count: IDL.Nat64,
-  newest_at: IDL.Opt(IDL.Nat64),
+  newest_seq: IDL.Nat64,
   is_member: IDL.Bool,
   unread: IDL.Nat64,
 });
@@ -269,17 +308,17 @@ export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
 };
 
 export const actorFor = async (
-  canisterId: Principal,
+  config: AppConfig,
   identity?: Identity,
 ): Promise<ChatService> => {
   const agent = await HttpAgent.create({
     host: location.origin,
     identity,
-    shouldFetchRootKey: fetchRootKey,
+    ...rootKeyOptions(config),
   });
   return Actor.createActor<ChatService>(idlFactory, {
     agent,
-    canisterId,
+    canisterId: canisterOf(config),
   });
 };
 
@@ -288,14 +327,27 @@ export const actorFor = async (
  * Without a provider, the auth client signs in at mainnet's.
  */
 export const authClientOptions = (
-  provider: IdentityProvider | undefined,
+  config: AppConfig,
 ): AuthClientCreateOptions => ({
-  ...(provider === undefined ? {} : { identityProvider: provider }),
-  agentOptions: { host: location.origin, shouldFetchRootKey: fetchRootKey },
+  ...(config.identityProvider === null
+    ? {}
+    : { identityProvider: config.identityProvider }),
+  agentOptions: { host: location.origin, ...rootKeyOptions(config) },
 });
 
 /** A reply the service worker could not send, for the page's composer. */
 export const DRAFT_PARAM = "draft";
+
+/**
+ * What the service worker asks an open page to do when a notification is
+ * clicked: show the channel in place, without a reload that would lose what
+ * is being typed, with the reply it could not send, if any.
+ */
+export interface OpenChannelRequest {
+  type: "open-channel";
+  channel: string;
+  draft: string | null;
+}
 
 /** Where a channel opens: the main channel at the root, others under `/c/`. */
 export const channelPath = (id: ChannelId): string =>

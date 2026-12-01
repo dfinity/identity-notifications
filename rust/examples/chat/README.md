@@ -22,23 +22,28 @@ by path.
   public channel, which anyone can join and leave; the main one can be left
   too. A channel is deleted, with its messages, 24 hours after it is created,
   and a message in the main channel 24 hours after it is sent; an hourly
-  timer deletes them. A channel holds 100 members and its newest 100
-  messages, of up to 500 characters each. There are at most 50 channels, with
+  timer deletes them. A channel takes any number of members and keeps its
+  newest 100 messages, of up to 500 characters each. There are at most 50 channels, with
   unique names of up to 32 characters. A channel that is deleted while it is
   open sends the page to the main channel.
 - **Names.** A name Internet Identity hands over at sign-in is claimed for the
   identity; an identity without one (a passkey alone carries none) can claim
   one from the menu under its name, and either can change it later. Names are
-  unique among the names claimed, compared without regard to case: a second
-  Alice becomes `Alice_1`, a third `Alice_2`. Everywhere a name is shown,
+  unique among the names claimed, compared without regard to case and to the
+  control, bidirectional and zero-width characters that change nothing on
+  screen: a second Alice becomes `Alice_1`, a third `Alice_2`. A claim looks
+  names up in an index, and a counter per name says which suffix to try
+  next, so it costs a few lookups however many Alices there are. Everywhere a name is shown,
   hovering over it shows the principal, and somebody without a name is shown
   as their principal's ends.
-- **Send** stores the message and notifies every other member of the channel
-  not looking at it through the library. The notification's title is the
+- **Send** stores the message and notifies the other members of the channel
+  not looking at it through the library, the 1000 most recently active of
+  them at most, since each notification is a push Internet Identity sends
+  out. The notification's title is the
   writer's name and the channel, its body is the message, and its link opens
-  the channel. Its metadata carries the writer's principal, name and the
-  channel, from which the service worker draws the writer's avatar as the
-  notification's icon and sends a reply. Every notification about a channel
+  the channel. Its metadata carries the writer's principal and name, the
+  channel and the message's number, from which the service worker draws the
+  writer's avatar as the notification's icon and sends a reply. Every notification about a channel
   carries the same key, so each member has one notification per channel,
   which the newest message replaces, and it is worth delivering for a day.
 - **Not notifying someone who is looking.** While the page is visible, has
@@ -47,8 +52,14 @@ by path.
   not notified of a message there. Reading a channel to its end, with the
   page in focus, calls `mark_read` with the newest message read: the canister
   keeps that as the member's read position there and dismisses the
-  notification unless a newer message came in. Both record only for members
-  of that channel.
+  notification unless a newer message came in. Read positions are message
+  numbers, one more for each message in a channel, since several messages
+  can share a time. Both record only for members of that channel.
+- **Closing what was read.** The canister's dismissal keeps a notification
+  from being shown again; it does not close one already on a screen. When the
+  page marks a channel read, it closes this device's notifications for that
+  channel up to the message read. Another device closes its own at its next
+  wake-up.
 - **Unread.** Messages from others since the read position are counted beside
   each channel, in the page title and on the installed app's icon
   (`navigator.setAppBadge`), the same on every device of the member. The
@@ -57,8 +68,12 @@ by path.
 - **Notifications on this device.** The app shows its notifications from its
   own service worker (`frontend/sw.ts`, served as `/sw.js`), with the writer's
   avatar, the app's badge and a reply field: a reply is sent from the service
-  worker as the signed-in user to the notification's channel, and where it
-  cannot be, the app opens there with the reply in the composer. After
+  worker as the signed-in user to the notification's channel, which it then
+  marks read up to the message the notification showed and no further; where
+  the reply cannot be sent, the app opens there with it in the composer.
+  Clicking a notification shows its channel in an open tab of the app, in
+  place and without a reload, so nothing typed there is lost, or opens one
+  where none is. After
   sign-in, a banner offers "Get notifications on this device", and the
   notifications switch acts on all the user's devices; one device is silenced
   in its own system settings. In an app installed from Safari, both offer
@@ -178,10 +193,12 @@ service worker sign in with:
   plus `/authorize`.
 
 The canister hands every `PUBLIC_` variable to the page as an asset canister
-does: in the `ic_env` cookie on every page it serves, with the network's root
-key, as part of the certified response. The page reads it with
-`safeGetCanisterEnv` from `@icp-sdk/core/agent/canister-env`, and records the
-Internet Identity for its service worker, which cannot read cookies. With
+does: in the `ic_env` cookie on every page it serves, for every path, with
+the network's root key, as part of the certified response. It names itself
+there too, as `PUBLIC_CANISTER_ID:notification_chat`, as icp-cli does on a
+deploy. The page reads the cookie with `safeGetCanisterEnv` from
+`@icp-sdk/core/agent/canister-env` and records what it read for its service
+worker, which cannot read cookies; nothing is set at build time. With
 either variable unset, or without the cookie (the dev server), the page signs
 in at mainnet's (`https://id.ai/authorize`, `rdmx6-jaaaa-aaaaa-aaadq-cai`).
 A change to the variables reaches the page with the next upgrade, or within
@@ -224,6 +241,7 @@ notifications enabled and an `http://` origin and a local push relay allowed.
 
 `npm run dev` serves the frontend on <http://localhost:8082> and forwards `/api`
 to the replica (`REPLICA_URL`, default `http://127.0.0.1:8000`); tell it which
-canister with `?canisterId=<id>`. That origin is not the canister's, so
+canister with `?canisterId=<id>`. Without the canister's cookie, the page
+fetches the replica's root key. That origin is not the canister's, so
 Internet Identity treats it as a different app: use it for working on the page,
 and the canister's own origin for notifications.
