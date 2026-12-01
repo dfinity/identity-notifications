@@ -123,10 +123,12 @@ do {
 };
 
 // Text that is not ASCII counts its UTF-8 bytes toward the ceiling, not its
-// characters: 34 emoji are 136 bytes.
+// characters: 34 emoji are 136 bytes. The ceiling is the most any of the four
+// costs counted in characters, the 117 of the metadata one, so each would fit
+// if characters were counted.
 do {
   let o = Outbox.empty();
-  let tiny = 100;
+  let tiny = 117;
   let emoji = "🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝🍝";
 
   assert o.add(alice, { note("x", ?"m", null) with metadata = ?[("e", #Text emoji)] }, 0, HOUR, tiny, 0) == null;
