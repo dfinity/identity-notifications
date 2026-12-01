@@ -15,7 +15,7 @@ import NotificationState "mo:identity-notifications/State";
 import Principal "mo:core/Principal";
 
 actor {
-  let notificationState : NotificationState.State;
+  let notificationState = NotificationState.initState();
   include Notifications<system>(notificationState);
 
   public shared ({ caller }) func sendMessage(to : Principal, text : Text) : async () {
@@ -88,13 +88,15 @@ must list this frontend in `/.well-known/ii-alternative-origins` and this
 canister in its sender list. Until it does, `metrics()` reports
 `NotListedFrontend` and the notifications wait in the outbox.
 
-Set both once. Changing either changes every user's principal, and
-notifications still queued then are dropped.
+Changing `notification_derivation_origin`, or `notification_origin` where no
+derivation origin is set, changes every user's principal and drops what is
+queued. Switching between frontends of one derivation origin keeps every
+principal, and what is queued goes out under the new frontend.
 
-The app owns the library's state: `notificationState` is a stable field, and
-the migration that introduces it gives it its initial value with
-`NotificationState.initState()`. An app without an enhanced-migration chain
-initialises it where it declares it, as `demo/chat` does.
+The app owns the library's state: `notificationState` is a stable field. An
+app with an enhanced-migration chain declares it type-only,
+`let notificationState : NotificationState.State;`, and gives it its value with
+`NotificationState.initState()` in the migration that introduces it.
 
 ### Not notifying someone who is already looking
 

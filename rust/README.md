@@ -115,8 +115,10 @@ must list this frontend in `/.well-known/ii-alternative-origins` and this
 canister in its sender list. Until it does, `metrics()` reports
 `NotListedFrontend` and the notifications wait in the outbox.
 
-Set both once. Changing either changes every user's principal, and
-notifications still queued then are dropped.
+Changing `notification_derivation_origin`, or `notification_origin` where no
+derivation origin is set, changes every user's principal and drops what is
+queued. Switching between frontends of one derivation origin keeps every
+principal, and what is queued goes out under the new frontend.
 
 ### Not notifying someone who is already looking
 
@@ -133,7 +135,8 @@ may still pull and the hourly metrics live in the stable memories you hand
 over, so an upgrade neither serialises nor restores any of it, and `init` arms
 a flush again if anything was still waiting, since timers do not survive an
 upgrade either. The four memories are the library's alone: give it ids nothing
-else in the canister uses.
+else in the canister uses. Upgrading from 0.1.x starts the outbox and the
+metrics empty; see "Upgrading from 0.1" in the Changelog.
 
 ## Development
 
