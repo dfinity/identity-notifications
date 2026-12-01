@@ -71,8 +71,8 @@ by path.
   desktop draws its header in the title bar.
 - **Layout.** A wide window shows a rail (notifications, stats, and your
   account at its foot), the channels, the conversation and the people in the
-  open channel, side by side; the channels take a step darker shade than
-  the rail and the people. On a phone the conversation fills the
+  open channel, side by side; the rail and the people frame the channels
+  and the conversation, which share one background. On a phone the conversation fills the
   screen: a horizontal swipe pushes it aside to show the rail and the
   channels underneath, and tapping the channel's title raises the people as
   a sheet. The "+" beside the channels opens a dialog to name a new one, a

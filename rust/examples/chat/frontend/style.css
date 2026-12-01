@@ -34,11 +34,12 @@
 
   --bg: #fff;
   --surface: #f6f7f9;
-  /* The channels: a step darker than the rail. The rail and the people keep
-     the surface, which is the page's theme-color: an installed window paints
-     the title bar behind its controls in it, above the rail on one side and
-     the people on the other, so both run on into it. */
-  --channels-bg: #eef0f3;
+  /* The rail and the people keep the surface, which is the page's
+     theme-color: an installed window paints the title bar behind its
+     controls in it, above the rail on one side and the people on the other,
+     so both run on into it. The channels share the conversation's
+     background, so the window reads as a frame around one content area. */
+  --channels-bg: var(--bg);
   --raised: #fff;
   /* A field with focus: lifted a little, not outlined. */
   --raised-focus: #fff;
@@ -94,7 +95,6 @@
 
     --bg: #0f1115;
     --surface: #14171c;
-    --channels-bg: #0c0e12;
     --raised: #1a1d23;
     --raised-focus: #22262d;
     --border-focus: #3a404b;
@@ -1280,6 +1280,7 @@ time {
   flex-direction: column;
   min-height: 0;
   background: var(--channels-bg);
+  border-right: 1px solid var(--border);
 }
 
 .panel-head {
