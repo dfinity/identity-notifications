@@ -2031,11 +2031,11 @@ const readDevice = async (): Promise<DeviceState> => {
   if (Notification.permission === "denied") return "blocked";
   const status = await client.getDeviceNotificationStatus();
   switch (status) {
-    case "on":
+    case "subscribed":
       return Notification.permission === "granted" ? "on" : "device-off";
-    case "off":
+    case "disabled":
       return "silenced";
-    case "none":
+    case "not-subscribed":
       return "device-off";
   }
 };
