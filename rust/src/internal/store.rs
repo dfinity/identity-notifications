@@ -10,7 +10,8 @@ use super::codec;
 use super::ids;
 use super::keys::{self, EntryKey};
 use crate::types::{
-    Bucket, Content, Funnel, Misconfigured, MisconfiguredSince, Notification, NotificationId, Value,
+    Bucket, Content, ErrorKind, ErrorSeen, Funnel, Misconfigured, MisconfiguredSince, Notification,
+    NotificationId, Value,
 };
 use candid::Principal;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
@@ -18,6 +19,7 @@ use ic_stable_structures::storable::{Bound, Storable};
 use ic_stable_structures::{BTreeMap, DefaultMemoryImpl, StableCell};
 use minicbor::{Decode, Encode};
 use std::borrow::Cow;
+use std::collections::VecDeque;
 
 pub type Memory = VirtualMemory<DefaultMemoryImpl>;
 
@@ -51,6 +53,16 @@ const LANES: u8 = 4;
 
 const HOUR: u64 = 3_600_000_000_000;
 const KEEP_HOURS: usize = 720;
+
+/// How many errors `recent_errors` keeps.
+const KEEP_ERRORS: usize = 50;
+
+/// How many errors wait for the app's handler. Past that, new ones are not
+/// reported, and are still counted and kept.
+const KEEP_REPORTS: usize = 100;
+
+/// How much of a value, key or detail an error keeps.
+const ERROR_TEXT_LIMIT: usize = 256;
 
 /// The counters the library keeps across upgrades, in the state cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
@@ -219,7 +231,8 @@ pub struct StoredContent {
     #[n(0)]
     pub title: String,
     #[n(1)]
-    pub body: String,
+    pub body: Option<String>,
+    /// A path on `notification_origin`, or an absolute url elsewhere.
     #[n(2)]
     pub url: Option<String>,
     #[n(3)]
@@ -245,7 +258,8 @@ impl Storable for StoredContent {
     }
 }
 
-/// A row of the metrics map: an hour of the pipeline, keyed by its start, or a
+/// A row of the metrics map: an hour of the pipeline, keyed by its start, a
+/// recent error, keyed from `ERROR_BASE` in the order it was last seen, or a
 /// funnel, keyed from `FUNNEL_BASE`. Hour zero is the epoch, so never a bucket.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum MetricsRow {
@@ -254,6 +268,8 @@ pub enum MetricsRow {
     /// A funnel an app named, and what became of what it labelled.
     #[n(1)]
     Funnel(#[n(0)] Funnel),
+    #[n(2)]
+    Error(#[n(0)] ErrorSeen),
 }
 
 /// Unbounded, because a bound would size every page for the longest funnel name
@@ -280,13 +296,9 @@ impl Storable for MetricsRow {
 /// years.
 const FUNNEL_BASE: u64 = u64::MAX - u16::MAX as u64 - 1;
 
-/// How deep a notification's metadata may nest: a value in the map is one
-/// level, and each `Array` or `Map` it holds adds one. Eight levels hold more
-/// structure than a service worker's data for one notification needs, and keep
-/// the recursion that measures, stores and reads a value back shallow, so no
-/// metadata an app passes can exhaust the stack of the call that sends it or of
-/// the pull that reads it.
-const METADATA_DEPTH_LIMIT: usize = 8;
+/// The recent errors sit below the funnels, with room for four billion of
+/// them to be seen before their keys would meet the funnels'.
+const ERROR_BASE: u64 = FUNNEL_BASE - (1 << 32);
 
 const fn funnel_row(funnel: u16) -> u64 {
     FUNNEL_BASE + funnel as u64
@@ -307,6 +319,30 @@ pub struct Store {
     /// the canister starts, which is past every id an earlier install or
     /// version handed out unless it sent more than one per nanosecond.
     next_unkeyed_notification_id: u64,
+    /// Errors waiting for the app's handler, oldest first.
+    reports: VecDeque<ErrorSeen>,
+}
+
+/// One occurrence of an error, before it is merged into the recent ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Occurrence {
+    pub field: Option<String>,
+    pub value: Option<String>,
+    pub recipient: Option<Principal>,
+    pub key: Option<String>,
+    pub detail: String,
+}
+
+impl Occurrence {
+    /// An error about the notification for `recipient`, with nothing the app
+    /// gave to show.
+    pub fn for_recipient(recipient: Principal, detail: impl Into<String>) -> Self {
+        Self {
+            recipient: Some(recipient),
+            detail: detail.into(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -361,6 +397,7 @@ impl Store {
             batch_limit: BATCH_GUESS,
             misconfigured: None,
             next_unkeyed_notification_id: ids::keyless(now),
+            reports: VecDeque::new(),
         }
     }
 
@@ -379,24 +416,18 @@ impl Store {
         }
     }
 
-    /// Adds a notification, or replaces the one its key already names.
-    /// `None` when the capacity ceiling refused it, in which case nothing was
-    /// evicted and a notification it would have replaced is as it was, or
-    /// when its metadata nests deeper than `METADATA_DEPTH_LIMIT`.
+    /// Adds a notification, already normalized, to expire at `expires_at`, or
+    /// replaces the one its key already names. `None` when the capacity
+    /// ceiling refused it, in which case nothing was evicted and a
+    /// notification it would have replaced is as it was.
     pub fn add(
         &mut self,
         recipient: Principal,
         notification: Notification,
-        default_expiry: u64,
+        expires_at: u64,
         capacity_bytes: u64,
         now: u64,
     ) -> Option<NotificationId> {
-        if let Some(metadata) = &notification.metadata {
-            if !fits_depth(metadata, METADATA_DEPTH_LIMIT) {
-                return None;
-            }
-        }
-
         self.sweep(now);
 
         let funnel = self.funnel_of(&notification);
@@ -410,7 +441,6 @@ impl Store {
             }
         };
 
-        let expires_at = notification.expires_at.unwrap_or(default_expiry);
         let content = StoredContent {
             title: notification.title,
             body: notification.body,
@@ -424,7 +454,7 @@ impl Store {
         let old_size = self.entry_of(id).map_or(0, |(_, old)| old.size);
         let victims = self.plan_room(id, old_size, size, capacity_bytes)?;
         for victim in victims {
-            self.evict(victim);
+            self.evict(victim, now);
         }
 
         self.content.insert(id, content);
@@ -599,7 +629,7 @@ impl Store {
             return;
         }
         if entry.retried {
-            self.give_up(entry);
+            self.give_up(entry, None, now);
             return;
         }
 
@@ -612,14 +642,22 @@ impl Store {
     /// expires. A receipt or an open is evidence a channel showed
     /// it, so Internet Identity took one of its attempts and the reply was
     /// lost: it is settled, and counted, as accepted, and its content stays
-    /// until it expires. Without either, it is dropped, and counted as dropped.
-    fn give_up(&mut self, entry: Entry) {
+    /// until it expires. Without either, it is dropped, and counted as dropped,
+    /// and as `why` where the error that ended it is not already counted.
+    fn give_up(&mut self, entry: Entry, why: Option<(ErrorKind, &str)>, now: u64) {
         if self.has_delivery_evidence(&entry) {
             self.record_for(&entry, Event::Accepted, 1);
             self.hold(entry);
             return;
         }
         self.record_for(&entry, Event::Dropped, 1);
+        if let Some((kind, detail)) = why {
+            self.record_error(
+                now,
+                kind,
+                Occurrence::for_recipient(entry.recipient, detail),
+            );
+        }
         self.forget(entry.id);
     }
 
@@ -629,7 +667,7 @@ impl Store {
     /// time. A retry at or past its expiry could not be made, so it is given
     /// up on now. One the app dismissed is not tried again: Internet Identity
     /// does not have it, so it is retired.
-    pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
+    pub fn defer(&mut self, mut entry: Entry, retry_after: u64, now: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
         }
@@ -638,7 +676,11 @@ impl Store {
             return;
         }
         if retry_after >= entry.expires_at {
-            self.give_up(entry);
+            let why = (
+                ErrorKind::ExpiredUnsent,
+                "a retry was asked for at or past its expiry",
+            );
+            self.give_up(entry, Some(why), now);
             return;
         }
         entry.due_at = retry_after;
@@ -676,6 +718,11 @@ impl Store {
                 // Its window closed with Internet Identity never having taken
                 // it, which is the cohort it came in with losing one.
                 self.record_for(&entry, Event::Dropped, 1);
+                self.record_error(
+                    now,
+                    ErrorKind::ExpiredUnsent,
+                    Occurrence::for_recipient(entry.recipient, "expired before it was sent"),
+                );
                 self.forget(entry.id);
                 expired += 1;
             } else if self.content.contains_key(&entry.id) {
@@ -706,6 +753,14 @@ impl Store {
             // not meant to be shown.
             if !entry.received && !entry.opened && !entry.dismissed {
                 self.record_for(&entry, Event::Dropped, 1);
+                self.record_error(
+                    now,
+                    ErrorKind::ExpiredUnseen,
+                    Occurrence::for_recipient(
+                        entry.recipient,
+                        "expired with no channel showing it",
+                    ),
+                );
             }
             self.forget(entry.id);
         }
@@ -888,6 +943,7 @@ impl Store {
         let counts = match &mut row {
             MetricsRow::Hour(bucket) => &mut bucket.counts,
             MetricsRow::Funnel(funnel) => &mut funnel.counts,
+            MetricsRow::Error(_) => return,
         };
         match event {
             Queued => counts.queued += count,
@@ -899,9 +955,12 @@ impl Store {
         }
 
         self.rows.insert(key, row);
+        self.prune_hours();
+    }
 
+    fn prune_hours(&mut self) {
         while self.hour_rows() > KEEP_HOURS {
-            let oldest = self.rows.range(..FUNNEL_BASE).next().map(|row| *row.key());
+            let oldest = self.rows.range(..ERROR_BASE).next().map(|row| *row.key());
             match oldest {
                 Some(hour) => {
                     self.rows.remove(&hour);
@@ -911,18 +970,122 @@ impl Store {
         }
     }
 
+    /// Counts an error in the hour it happens, and keeps it among the recent
+    /// ones: an exact repeat, the same kind with the same value, updates the
+    /// entry it already has, which becomes the newest. What is kept is also
+    /// queued for the app's handler.
+    pub fn record_error(&mut self, now: u64, kind: ErrorKind, occurrence: Occurrence) {
+        let hour = now - (now % HOUR);
+        let mut bucket = match self.rows.get(&hour) {
+            Some(MetricsRow::Hour(bucket)) => bucket,
+            _ => Bucket {
+                start: hour,
+                ..Bucket::default()
+            },
+        };
+        match bucket.errors.iter_mut().find(|(seen, _)| *seen == kind) {
+            Some((_, count)) => *count += 1,
+            None => bucket.errors.push((kind, 1)),
+        }
+        self.rows.insert(hour, MetricsRow::Hour(bucket));
+        self.prune_hours();
+
+        let value = occurrence.value.map(|value| clipped(&value));
+        let repeat = self
+            .rows
+            .range(ERROR_BASE..FUNNEL_BASE)
+            .find_map(|row| match row.value() {
+                MetricsRow::Error(seen) if seen.kind == kind && seen.value == value => {
+                    Some((*row.key(), seen))
+                }
+                _ => None,
+            });
+        let seen = match repeat {
+            Some((key, seen)) => {
+                self.rows.remove(&key);
+                ErrorSeen {
+                    field: occurrence.field,
+                    recipient: occurrence.recipient,
+                    key: occurrence.key.map(|key| clipped(&key)),
+                    detail: clipped(&occurrence.detail),
+                    last_at: now,
+                    count: seen.count + 1,
+                    ..seen
+                }
+            }
+            None => ErrorSeen {
+                kind,
+                field: occurrence.field,
+                value,
+                recipient: occurrence.recipient,
+                key: occurrence.key.map(|key| clipped(&key)),
+                detail: clipped(&occurrence.detail),
+                first_at: now,
+                last_at: now,
+                count: 1,
+            },
+        };
+
+        let next = self
+            .rows
+            .range(ERROR_BASE..FUNNEL_BASE)
+            .next_back()
+            .map_or(ERROR_BASE, |row| *row.key() + 1);
+        self.rows.insert(next, MetricsRow::Error(seen.clone()));
+        while self.rows.range(ERROR_BASE..FUNNEL_BASE).count() > KEEP_ERRORS {
+            let Some(oldest) = self
+                .rows
+                .range(ERROR_BASE..FUNNEL_BASE)
+                .next()
+                .map(|row| *row.key())
+            else {
+                break;
+            };
+            self.rows.remove(&oldest);
+        }
+
+        if self.reports.len() < KEEP_REPORTS {
+            self.reports.push_back(seen);
+        }
+    }
+
+    /// The last errors, newest first.
+    pub fn recent_errors(&self) -> Vec<ErrorSeen> {
+        let mut errors: Vec<ErrorSeen> = self
+            .rows
+            .range(ERROR_BASE..FUNNEL_BASE)
+            .filter_map(|row| match row.value() {
+                MetricsRow::Error(seen) => Some(seen),
+                _ => None,
+            })
+            .collect();
+        errors.reverse();
+        errors
+    }
+
+    /// Whether errors are waiting for the app's handler.
+    pub fn has_reports(&self) -> bool {
+        !self.reports.is_empty()
+    }
+
+    /// The errors waiting for the app's handler, oldest first, which no longer
+    /// wait.
+    pub fn take_reports(&mut self) -> Vec<ErrorSeen> {
+        self.reports.drain(..).collect()
+    }
+
     pub fn hours(&self) -> Vec<Bucket> {
         self.rows
-            .range(..FUNNEL_BASE)
+            .range(..ERROR_BASE)
             .filter_map(|row| match row.value() {
                 MetricsRow::Hour(bucket) => Some(bucket),
-                MetricsRow::Funnel(_) => None,
+                _ => None,
             })
             .collect()
     }
 
     fn hour_rows(&self) -> usize {
-        self.rows.range(..FUNNEL_BASE).count()
+        self.rows.range(..ERROR_BASE).count()
     }
 
     pub fn funnels(&self) -> Vec<Funnel> {
@@ -930,7 +1093,7 @@ impl Store {
             .range(FUNNEL_BASE..)
             .filter_map(|row| match row.value() {
                 MetricsRow::Funnel(funnel) => Some(funnel),
-                MetricsRow::Hour(_) => None,
+                _ => None,
             })
             .collect()
     }
@@ -1126,12 +1289,17 @@ impl Store {
     /// Makes room by deleting a notification. One no channel has shown is the
     /// cohort it came in with losing one, whether Internet Identity took it or
     /// not, and whether or not the app dismissed it.
-    fn evict(&mut self, id: NotificationId) {
+    fn evict(&mut self, id: NotificationId, now: u64) {
         let Some((_, entry)) = self.entry_of(id) else {
             return;
         };
         if !entry.received && !entry.opened {
             self.record_for(&entry, Event::Dropped, 1);
+            self.record_error(
+                now,
+                ErrorKind::Evicted,
+                Occurrence::for_recipient(entry.recipient, "evicted to make room"),
+            );
         }
         self.forget(id);
     }
@@ -1204,9 +1372,14 @@ pub fn lane_of(urgency: Option<crate::types::Urgency>) -> usize {
     }
 }
 
+/// Text an error keeps: the first `ERROR_TEXT_LIMIT` characters.
+fn clipped(text: &str) -> String {
+    text.chars().take(ERROR_TEXT_LIMIT).collect()
+}
+
 fn size_of_content(content: &StoredContent) -> u64 {
     (content.title.len()
-        + content.body.len()
+        + content.body.as_ref().map_or(0, String::len)
         + content.url.as_ref().map_or(0, String::len)
         + content.metadata.as_deref().map_or(0, size_of_map)
         + 64) as u64
@@ -1238,30 +1411,6 @@ fn size_of_value(value: &Value) -> usize {
         }
 }
 
-/// Whether every value in a map nests no deeper than `levels`. Stops at the
-/// limit rather than measuring the whole depth, so a value of any depth is
-/// refused without recursing through it.
-fn fits_depth(entries: &[(String, Value)], levels: usize) -> bool {
-    entries
-        .iter()
-        .all(|(_, value)| value_fits_depth(value, levels))
-}
-
-fn value_fits_depth(value: &Value, levels: usize) -> bool {
-    use Value::*;
-
-    if levels == 0 {
-        return false;
-    }
-    match value {
-        Blob(_) | Text(_) | Nat(_) | Int(_) => true,
-        Array(values) => values
-            .iter()
-            .all(|value| value_fits_depth(value, levels - 1)),
-        Map(entries) => fits_depth(entries, levels - 1),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,6 +1437,7 @@ mod tests {
         row_round_trip(MetricsRow::Hour(Bucket {
             start: 7 * HOUR,
             counts: counts(),
+            errors: vec![(ErrorKind::TitleTooLong, 3), (ErrorKind::Evicted, 1)],
         }));
     }
 
@@ -1392,7 +1542,7 @@ mod tests {
     fn content_round_trips() {
         round_trip(StoredContent {
             title: "New message".into(),
-            body: "See you at six".into(),
+            body: Some("See you at six".into()),
             url: Some("/chats/7".into()),
             metadata: None,
         });
@@ -1402,7 +1552,7 @@ mod tests {
     fn content_round_trips_without_a_url() {
         round_trip(StoredContent {
             title: "New message".into(),
-            body: "See you at six".into(),
+            body: Some("See you at six".into()),
             url: None,
             metadata: None,
         });
@@ -1412,13 +1562,13 @@ mod tests {
     fn an_empty_url_is_not_a_missing_one() {
         let empty = StoredContent {
             title: String::new(),
-            body: String::new(),
+            body: Some(String::new()),
             url: Some(String::new()),
             metadata: None,
         };
         let missing = StoredContent {
             title: String::new(),
-            body: String::new(),
+            body: Some(String::new()),
             url: None,
             metadata: None,
         };
@@ -1435,7 +1585,7 @@ mod tests {
     fn content_round_trips_its_metadata() {
         round_trip(StoredContent {
             title: "New message".into(),
-            body: "See you at six".into(),
+            body: Some("See you at six".into()),
             url: Some("/chats/7".into()),
             metadata: Some(every_kind_of_value()),
         });
@@ -1462,7 +1612,7 @@ mod tests {
     fn content_round_trips_metadata_without_a_url() {
         round_trip(StoredContent {
             title: "New message".into(),
-            body: "See you at six".into(),
+            body: Some("See you at six".into()),
             url: None,
             metadata: Some(vec![("from".into(), Value::Text("alice".into()))]),
         });
@@ -1472,7 +1622,7 @@ mod tests {
     fn empty_metadata_is_not_missing_metadata() {
         let content = |metadata| StoredContent {
             title: String::new(),
-            body: String::new(),
+            body: Some(String::new()),
             url: None,
             metadata,
         };
@@ -1491,7 +1641,7 @@ mod tests {
     fn content_round_trips_text_that_is_not_ascii() {
         round_trip(StoredContent {
             title: "Diner om zes? 🍝".into(),
-            body: "Ja — tot dan".into(),
+            body: Some("Ja — tot dan".into()),
             url: Some("/chats/zes?q=één".into()),
             metadata: None,
         });
@@ -1501,7 +1651,7 @@ mod tests {
     fn content_round_trips_past_a_page() {
         round_trip(StoredContent {
             title: "x".repeat(4_096),
-            body: "y".repeat(16_384),
+            body: Some("y".repeat(16_384)),
             url: Some("z".repeat(1_024)),
             metadata: None,
         });
@@ -1511,7 +1661,7 @@ mod tests {
     fn content_costs_its_own_length() {
         let stored = StoredContent {
             title: "ab".into(),
-            body: "cde".into(),
+            body: Some("cde".into()),
             url: Some("f".into()),
             metadata: None,
         };
@@ -1563,7 +1713,7 @@ mod tests {
     fn note(title: &str, key: Option<&str>, urgency: Option<Urgency>) -> Notification {
         Notification {
             title: title.into(),
-            body: "body".into(),
+            body: Some("body".into()),
             key: key.map(str::to_string),
             urgency,
             ..Default::default()
@@ -1717,7 +1867,7 @@ mod tests {
 
         let parked = add(&mut store, "parked", Urgency::VeryLow, 2 * HOUR);
         let refused = store.take(10).pop().unwrap();
-        store.defer(refused, MINUTE);
+        store.defer(refused, MINUTE, 0);
         let soonest = add(&mut store, "soonest", Urgency::VeryLow, HOUR);
         let latest = add(&mut store, "latest", Urgency::VeryLow, 3 * HOUR);
         let normal = add(&mut store, "normal", Urgency::Normal, HOUR);
@@ -1745,7 +1895,7 @@ mod tests {
             .unwrap();
         let entry = store.take(1).pop().unwrap();
 
-        store.defer(entry, HOUR);
+        store.defer(entry, HOUR, 0);
 
         assert!(!store.holds(id));
         assert_eq!(store.backlog(), 0);
@@ -1759,7 +1909,7 @@ mod tests {
         store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
         let entry = store.take(1).pop().unwrap();
 
-        store.defer(entry, HOUR - 1);
+        store.defer(entry, HOUR - 1, 0);
 
         assert_eq!(store.next_due(), Some(HOUR - 1));
         assert_eq!(dropped(&store), 0);
@@ -1962,7 +2112,7 @@ mod tests {
         for entry in batch {
             match entry.id {
                 id if id == parked => store.park(entry, 0),
-                id if id == deferred => store.defer(entry, MINUTE),
+                id if id == deferred => store.defer(entry, MINUTE, 0),
                 id if id == accepted => store.settle(&entry),
                 _ => store.requeue(entry, 0),
             }
@@ -2119,34 +2269,12 @@ mod tests {
     }
 
     #[test]
-    fn metadata_nesting_to_the_limit_is_kept_and_deeper_is_refused() {
-        let nested = |levels: usize| {
-            let mut value = Value::Text("leaf".into());
-            for _ in 1..levels {
-                value = Value::Array(vec![value]);
-            }
-            Notification {
-                metadata: Some(vec![("deep".into(), value)]),
-                ..note("x", Some("x"), None)
-            }
-        };
-        let mut store = store();
-
-        assert!(store
-            .add(alice(), nested(METADATA_DEPTH_LIMIT), HOUR, ROOMY, 0)
-            .is_some());
-        assert!(store
-            .add(alice(), nested(METADATA_DEPTH_LIMIT + 1), HOUR, ROOMY, 0)
-            .is_none());
-    }
-
-    #[test]
     fn a_deferral_does_not_spend_the_second_attempt() {
         let mut store = store();
         store.add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0);
 
         let first = store.take(10);
-        store.defer(first[0], 2 * HOUR);
+        store.defer(first[0], 2 * HOUR, 0);
         store.promote(2 * HOUR);
 
         let deferred = store.take(10);
@@ -2241,7 +2369,7 @@ mod tests {
             store.dismiss(alice(), "k");
             assert!(store.holds(id), "{answer}: kept until the answer");
             match answer {
-                "deferred" => store.defer(entry, MINUTE),
+                "deferred" => store.defer(entry, MINUTE, 0),
                 "refused" => store.park(entry, 0),
                 _ => store.requeue(entry, 0),
             }
@@ -2417,7 +2545,7 @@ mod tests {
             .add(alice(), note("one", Some("k"), None), 2 * MINUTE, ROOMY, 0)
             .unwrap();
         let entry = store.take(1).pop().unwrap();
-        store.defer(entry, MINUTE);
+        store.defer(entry, MINUTE, 0);
 
         store.add(
             alice(),
@@ -2473,7 +2601,7 @@ mod tests {
         assert_eq!(store.next_due(), Some(0), "waiting, so now");
 
         let entry = store.take(1).pop().unwrap();
-        store.defer(entry, 3 * MINUTE);
+        store.defer(entry, 3 * MINUTE, 0);
         assert_eq!(store.next_due(), Some(3 * MINUTE), "when II asked");
     }
 
@@ -2519,7 +2647,7 @@ mod tests {
 
         store.add(alice(), note("y", Some("j"), None), 3 * HOUR, ROOMY, 0);
         let parked = store.take(1).pop().unwrap();
-        store.defer(parked, 2 * HOUR);
+        store.defer(parked, 2 * HOUR, 0);
         assert_eq!(store.next_due(), Some(HOUR), "the sooner of the two");
     }
 
@@ -2885,9 +3013,12 @@ mod tests {
             .expect("room is made for it");
 
         let hours = store.hours();
-        assert_eq!(hours.len(), 1, "counted where it came in");
-        assert_eq!(hours[0].start, 0);
+        assert_eq!(hours.len(), 2);
+        assert_eq!(hours[0].start, 0, "the drop where it came in");
         assert_eq!(hours[0].counts.dropped, 1);
+        assert_eq!(hours[1].start, HOUR, "the error where it happened");
+        assert_eq!(hours[1].errors, vec![(ErrorKind::Evicted, 1)]);
+        assert_eq!(hours[1].counts.dropped, 0);
     }
 
     #[test]
@@ -2898,6 +3029,165 @@ mod tests {
 
         assert_eq!(store.entry_of(id).map(|(_, entry)| entry.size), Some(70));
         assert_eq!(store.stored_content_bytes(), 70);
+    }
+
+    fn errors_in(store: &Store, kind: ErrorKind) -> u64 {
+        store
+            .hours()
+            .iter()
+            .flat_map(|bucket| bucket.errors.iter())
+            .filter(|(seen, _)| *seen == kind)
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    fn titled(value: &str) -> Occurrence {
+        Occurrence {
+            field: Some("title".into()),
+            value: Some(value.into()),
+            detail: "cut".into(),
+            ..Occurrence::default()
+        }
+    }
+
+    #[test]
+    fn an_error_row_round_trips() {
+        row_round_trip(MetricsRow::Error(ErrorSeen {
+            kind: ErrorKind::NoChannel,
+            field: None,
+            value: Some("v".into()),
+            recipient: Some(alice()),
+            key: Some("k".into()),
+            detail: "refused".into(),
+            first_at: 1,
+            last_at: 2,
+            count: 3,
+        }));
+        row_round_trip(MetricsRow::Error(ErrorSeen {
+            kind: ErrorKind::OriginUnset,
+            field: None,
+            value: None,
+            recipient: None,
+            key: None,
+            detail: String::new(),
+            first_at: 0,
+            last_at: 0,
+            count: 1,
+        }));
+    }
+
+    #[test]
+    fn an_error_counts_in_the_hour_it_happens_and_an_exact_repeat_merges() {
+        let mut store = store();
+        store.record_error(HOUR + 1, ErrorKind::TitleTooLong, titled("a"));
+        store.record_error(2 * HOUR, ErrorKind::TitleTooLong, titled("b"));
+        store.record_error(2 * HOUR + 5, ErrorKind::TitleTooLong, titled("a"));
+
+        let hours = store.hours();
+        assert_eq!(hours.len(), 2);
+        assert_eq!(hours[0].errors, vec![(ErrorKind::TitleTooLong, 1)]);
+        assert_eq!(hours[1].errors, vec![(ErrorKind::TitleTooLong, 2)]);
+
+        let recent = store.recent_errors();
+        assert_eq!(recent.len(), 2, "two values, two entries");
+        assert_eq!(
+            recent[0].value.as_deref(),
+            Some("a"),
+            "the repeat is newest"
+        );
+        assert_eq!(
+            (recent[0].first_at, recent[0].last_at, recent[0].count),
+            (HOUR + 1, 2 * HOUR + 5, 2)
+        );
+        assert_eq!(recent[1].value.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_same_value_of_another_kind_is_another_entry() {
+        let mut store = store();
+        store.record_error(0, ErrorKind::TitleTooLong, titled("a"));
+        store.record_error(0, ErrorKind::TitleCharacters, titled("a"));
+
+        assert_eq!(store.recent_errors().len(), 2);
+    }
+
+    #[test]
+    fn the_recent_errors_are_the_last_fifty_newest_first() {
+        let mut store = store();
+        for i in 0..60 {
+            store.record_error(i, ErrorKind::BodyTooLong, titled(&i.to_string()));
+        }
+
+        let recent = store.recent_errors();
+        assert_eq!(recent.len(), KEEP_ERRORS);
+        assert_eq!(recent[0].value.as_deref(), Some("59"));
+        assert_eq!(recent[KEEP_ERRORS - 1].value.as_deref(), Some("10"));
+        assert_eq!(errors_in(&store, ErrorKind::BodyTooLong), 60, "all counted");
+    }
+
+    #[test]
+    fn an_error_keeps_256_characters_of_what_it_was_given() {
+        let mut store = store();
+        store.record_error(
+            0,
+            ErrorKind::BodyTooLong,
+            Occurrence {
+                value: Some("é".repeat(1_000)),
+                key: Some("k".repeat(1_000)),
+                detail: "d".repeat(1_000),
+                ..Occurrence::default()
+            },
+        );
+
+        let seen = store.recent_errors().pop().unwrap();
+        assert_eq!(seen.value.map(|value| value.chars().count()), Some(256));
+        assert_eq!(seen.key.map(|key| key.len()), Some(256));
+        assert_eq!(seen.detail.len(), 256);
+    }
+
+    #[test]
+    fn at_most_a_hundred_reports_wait() {
+        let mut store = store();
+        for i in 0..150 {
+            store.record_error(0, ErrorKind::CallFailed, titled(&i.to_string()));
+        }
+
+        let reports = store.take_reports();
+        assert_eq!(reports.len(), KEEP_REPORTS);
+        assert_eq!(reports[0].value.as_deref(), Some("0"), "the first ones");
+        assert!(!store.has_reports());
+    }
+
+    #[test]
+    fn every_loss_names_its_kind() {
+        let mut store = store();
+        let capacity = 132;
+
+        store.add(alice(), sized("unsent", 66), HOUR, capacity, 0);
+        let batch = store.take(10);
+        store.sendable(batch, HOUR);
+        assert_eq!(errors_in(&store, ErrorKind::ExpiredUnsent), 1);
+
+        store.add(alice(), sized("late", 66), 3 * HOUR, capacity, 2 * HOUR);
+        let entry = store.take(10).pop().unwrap();
+        store.defer(entry, 3 * HOUR, 2 * HOUR);
+        assert_eq!(errors_in(&store, ErrorKind::ExpiredUnsent), 2);
+
+        store.add(alice(), sized("unseen", 66), 4 * HOUR, capacity, 3 * HOUR);
+        let entry = store.take(10).pop().unwrap();
+        store.settle(&entry);
+        store.sweep(4 * HOUR);
+        assert_eq!(errors_in(&store, ErrorKind::ExpiredUnseen), 1);
+
+        store.add(alice(), sized("a", 66), 6 * HOUR, capacity, 5 * HOUR);
+        store.add(alice(), sized("b", 66), 6 * HOUR, capacity, 5 * HOUR);
+        store.add(alice(), sized("c", 66), 6 * HOUR, capacity, 5 * HOUR);
+        assert_eq!(errors_in(&store, ErrorKind::Evicted), 1);
+
+        let recent = store.recent_errors();
+        assert_eq!(recent[0].kind, ErrorKind::Evicted);
+        assert_eq!(recent[0].recipient, Some(alice()));
+        assert_eq!(dropped(&store), 4);
     }
 
     #[test]

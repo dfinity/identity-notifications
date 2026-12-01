@@ -8,6 +8,7 @@ import Time "mo:core/Time";
 import II "II";
 import Metrics "Metrics";
 import Outbox "Outbox";
+import Types "../Types";
 
 /// What a flush decides, with no `await` in sight: the async shell builds a
 /// batch, makes the call, and hands the answer back here.
@@ -28,9 +29,14 @@ module {
     #tooMany : Nat;
     /// Sent, with whatever Internet Identity would not take.
     #answered : [II.NotAccepted];
-    /// The call itself failed.
-    #unreachable
+    /// The call itself failed, with the reject code and message.
+    #callFailed : Text;
+    /// Internet Identity answered with an internal error, and its message.
+    #internalError : Text
   };
+
+  /// Records an error, for `apply` to report what it sees.
+  public type OnError = (Types.ErrorKind, Metrics.Occurrence) -> ();
 
   public func arg(
     origin : Text,
@@ -55,7 +61,8 @@ module {
     pipeline : Metrics.State,
     batch : [Outbox.Entry],
     outcome : Outcome,
-    now : Time.Time
+    now : Time.Time,
+    onError : OnError
   ) {
     switch outcome {
       case (#answered(notAccepted)) {
@@ -72,24 +79,39 @@ module {
             };
             case (?#Deferred { retry_after }) {
               count(pipeline, entry, #deferred);
-              countSome(pipeline, entry, outbox.defer(entry, retry_after.toNat()))
+              let given = outbox.defer(entry, retry_after.toNat());
+              if (given == ?#dropped) onError(#expiredUnsent, Metrics.forRecipient(entry.recipient, "a retry was asked for at or past its expiry"));
+              countSome(pipeline, entry, given)
             };
-            case (?_) {
-              // No such recipient, or no channel: the user fixes both, and has
-              // until the notification expires to do it.
+            // No such recipient, or no channel: the user fixes both, and has
+            // until the notification expires to do it.
+            case (?#NoSuchRecipient) {
+              onError(#noSuchRecipient, Metrics.forRecipient(entry.recipient, "refused: no such recipient"));
+              countSome(pipeline, entry, outbox.park(entry, now))
+            };
+            case (?#NoChannel) {
+              onError(#noChannel, Metrics.forRecipient(entry.recipient, "refused: no channel"));
               countSome(pipeline, entry, outbox.park(entry, now))
             }
           }
         }
       };
 
-      case (#unreachable) {
+      // A call that failed as a whole: counted once, and every notification in
+      // it gets its later attempt, or is given up on where it has had it.
+      case (#callFailed(detail) or #internalError(detail)) {
+        let kind : Types.ErrorKind = switch outcome {
+          case (#internalError(_)) #internalCanisterError;
+          case _ #callFailed
+        };
+        onError(kind, Metrics.about(detail));
         for (entry in batch.values()) {
           countSome(pipeline, entry, outbox.park(entry, now))
         }
       };
 
-      case (#tooMany(_)) {
+      case (#tooMany(limit)) {
+        onError(#batchTooLarge, Metrics.about(batch.size().toText() # " sent, Internet Identity takes " # limit.toText()));
         for (entry in batch.values()) {
           outbox.requeue(entry, now)
         }
@@ -128,7 +150,7 @@ module {
     case (#Err(#TooManyNotifications { limit })) #tooMany(limit.toNat());
     case (#Err(#NoSuchSender)) #notAuthorized;
     case (#Err(#NoSuchFrontend)) #frontendNotListed;
-    case (#Err(#InternalCanisterError(_))) #unreachable
+    case (#Err(#InternalCanisterError(message))) #internalError(message)
   };
 
   func urgencyOf(lane : Nat) : { #VeryLow; #Low; #Normal; #High } = switch lane {

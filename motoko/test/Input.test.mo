@@ -1,0 +1,224 @@
+import Array "mo:core/Array";
+import Input "../src/Internal/Input";
+import Text "mo:core/Text";
+import Time "mo:core/Time";
+import Types "../src/Types";
+
+let ORIGIN = "https://chat.example.com";
+
+func plain(title : Text) : Types.Notification = {
+  title;
+  body = null;
+  url = null;
+  key = null;
+  urgency = null;
+  expiresIn = null;
+  funnel = null;
+  metadata = null
+};
+
+func kinds(normalized : Input.Normalized) : [Types.ErrorKind] = normalized.issues.map<Input.Issue, Types.ErrorKind>(func(issue) = issue.kind);
+
+func repeat(text : Text, count : Nat) : Text {
+  var result = "";
+  var i = 0;
+  while (i < count) {
+    result #= text;
+    i += 1
+  };
+  result
+};
+
+func withUrl(url : Text) : Input.Normalized = Input.normalize({ plain("x") with url = ?url }, ORIGIN);
+
+// A clean notification passes unchanged.
+do {
+  let given = {
+    plain("New message") with body = ?"See you\nat six";
+    url = ?"/chats/7";
+    key = ?"chat-7";
+    funnel = ?"chat"
+  };
+  let result = Input.normalize(given, ORIGIN);
+
+  assert result.issues.size() == 0;
+  assert result.notification == {
+    given with expiresIn = ?#nanoseconds(Input.DEFAULT_LIFETIME)
+  }
+};
+
+// A title keeps one line and loses control and bidi characters.
+do {
+  let result = Input.normalize(plain("one\r\ntwo\nthree\tfour\u{0}\u{202E}five\u{2066}"), ORIGIN);
+
+  assert result.notification.title == "one two three fourfive";
+  assert kinds(result) == [#titleCharacters]
+};
+
+// A long title is cut at a character, with an ellipsis.
+do {
+  let result = Input.normalize(plain(repeat("🍝", 200)), ORIGIN);
+
+  assert result.notification.title.size() == Input.TITLE_LIMIT;
+  assert Text.endsWith(result.notification.title, #text "🍝…");
+  assert kinds(result) == [#titleTooLong];
+  assert result.issues[0].detail == "200 characters, cut to 128";
+  assert Input.normalize(plain(repeat("x", Input.TITLE_LIMIT)), ORIGIN).issues.size() == 0
+};
+
+// An empty title goes out blank, and is counted.
+do {
+  let result = Input.normalize(plain("  \n"), ORIGIN);
+
+  assert result.notification.title == "   ";
+  assert kinds(result) == [#titleCharacters, #titleEmpty];
+  assert kinds(Input.normalize(plain(""), ORIGIN)) == [#titleEmpty]
+};
+
+// A body keeps line breaks and loses other control and bidi characters; a
+// CRLF alone is no error.
+do {
+  let result = Input.normalize({ plain("x") with body = ?"one\r\ntwo\rthree\tfour\u{202A}" }, ORIGIN);
+
+  assert result.notification.body == ?"one\ntwothreefour";
+  assert kinds(result) == [#bodyCharacters];
+
+  let crlf = Input.normalize({ plain("x") with body = ?"one\r\ntwo" }, ORIGIN);
+  assert crlf.notification.body == ?"one\ntwo";
+  assert crlf.issues.size() == 0
+};
+
+// A long body is cut, and no body stays null.
+do {
+  let result = Input.normalize({ plain("x") with body = ?repeat("b", 2_000) }, ORIGIN);
+
+  switch (result.notification.body) {
+    case (?body) {
+      assert body.size() == Input.BODY_LIMIT;
+      assert Text.endsWith(body, #char '…')
+    };
+    case null assert false
+  };
+  assert kinds(result) == [#bodyTooLong];
+  assert Input.normalize(plain("x"), ORIGIN).notification.body == null
+};
+
+// A path is kept.
+for (path in ["/", "/chats/7", "/chats/7?from=a#latest"].values()) {
+  let result = withUrl(path);
+  assert result.notification.url == ?path;
+  assert result.issues.size() == 0
+};
+
+// An absolute url on the origin is kept as its path.
+for ((url, path) in [("https://chat.example.com/chats/7", "/chats/7"), ("HTTPS://Chat.Example.com/chats/7", "/chats/7"), ("https://chat.example.com", "/"), ("https://chat.example.com?x=1", "/?x=1")].values()) {
+  let result = withUrl(url);
+  assert result.notification.url == ?path;
+  assert result.issues.size() == 0
+};
+
+// An origin that only starts the same is another origin, and an https url
+// elsewhere is kept.
+do {
+  assert withUrl("https://chat.example.com.evil.example/x").notification.url == ?"https://chat.example.com.evil.example/x";
+  let elsewhere = withUrl("https://mail.suite.example/inbox");
+  assert elsewhere.notification.url == ?"https://mail.suite.example/inbox";
+  assert elsewhere.issues.size() == 0
+};
+
+// Another scheme, or no host, is dropped.
+for (url in ["http://chat.example.org/x", "javascript:alert(1)", "//evil.example/x", "/\\evil.example/x", "https://", "https:///x", ""].values()) {
+  let result = withUrl(url);
+  assert result.notification.url == null;
+  assert kinds(result) == [#urlInvalid]
+};
+
+// A relative url is read as a path.
+do {
+  let result = withUrl("chats/1");
+  assert result.notification.url == ?"/chats/1";
+  assert kinds(result) == [#urlInvalid]
+};
+
+// Spaces and characters that are not ASCII are percent-encoded; only the
+// spaces and the control characters are errors.
+do {
+  let result = withUrl("/zoek/één keer\n");
+  assert result.notification.url == ?"/zoek/%C3%A9%C3%A9n%20keer";
+  assert kinds(result) == [#urlInvalid];
+  assert withUrl("/zoek/één").issues.size() == 0
+};
+
+// A url past its limit is dropped.
+do {
+  let long = "/" # repeat("x", Input.URL_LIMIT);
+  let result = withUrl(long);
+  assert result.notification.url == null;
+  assert kinds(result) == [#urlTooLong];
+  assert withUrl("/" # repeat("x", Input.URL_LIMIT - 1)).issues.size() == 0
+};
+
+// Without an origin, an absolute url stays absolute.
+do {
+  let result = Input.normalize({ plain("x") with url = ?"https://chat.example.com/x" }, "");
+  assert result.notification.url == ?"https://chat.example.com/x"
+};
+
+// A funnel loses control characters, is cut, and empty is no funnel.
+do {
+  func funnel(name : Text) : Input.Normalized = Input.normalize({ plain("x") with funnel = ?name }, ORIGIN);
+
+  let cleaned = funnel("spring\u{7}");
+  assert cleaned.notification.funnel == ?"spring";
+  assert kinds(cleaned) == [#funnelInvalid];
+
+  let long = funnel(repeat("f", 100));
+  switch (long.notification.funnel) {
+    case (?name) assert name.size() == Input.FUNNEL_LIMIT;
+    case null assert false
+  };
+  assert kinds(long) == [#funnelInvalid];
+
+  let empty = funnel("");
+  assert empty.notification.funnel == null;
+  assert kinds(empty) == [#funnelInvalid]
+};
+
+// An expiry of zero is the default, and past a day is a day.
+do {
+  func expiring(expiresIn : ?Time.Duration) : Input.Normalized = Input.normalize({ plain("x") with expiresIn }, ORIGIN);
+
+  assert expiring(null).lifetime == Input.DEFAULT_LIFETIME;
+  assert expiring(null).issues.size() == 0;
+  let zero = expiring(?#seconds 0);
+  assert zero.lifetime == Input.DEFAULT_LIFETIME;
+  assert kinds(zero) == [#expiryZero];
+  let far = expiring(?#nanoseconds(Input.LONGEST_LIFETIME + 1));
+  assert far.lifetime == Input.LONGEST_LIFETIME;
+  assert kinds(far) == [#expiryTooFar];
+  let five = expiring(?#minutes 5);
+  assert five.lifetime == 300_000_000_000;
+  assert five.issues.size() == 0
+};
+
+// Metadata nested too deep is dropped, and the rest is sent.
+do {
+  func nested(levels : Nat) : Input.Normalized {
+    var value : Types.Value = #Text "leaf";
+    var level = 1;
+    while (level < levels) {
+      value := #Array([value]);
+      level += 1
+    };
+    Input.normalize({ plain("x") with metadata = ?[("deep", value)] }, ORIGIN)
+  };
+
+  let kept = nested(Input.METADATA_DEPTH_LIMIT);
+  assert kept.notification.metadata != null;
+  assert kept.issues.size() == 0;
+
+  let dropped = nested(Input.METADATA_DEPTH_LIMIT + 1);
+  assert dropped.notification.metadata == null;
+  assert dropped.notification.title == "x";
+  assert kinds(dropped) == [#metadataTooDeep]
+}

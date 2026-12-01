@@ -70,7 +70,8 @@ module {
   /// it was dismissed is on its entry.
   public type Stored = {
     title : Text;
-    body : Text;
+    body : ?Text;
+    /// A path on `notification_origin`, or an absolute url elsewhere.
     url : ?Text;
     metadata : ?[(Text, Types.Value)]
   };
@@ -117,13 +118,6 @@ module {
     var queued = 0
   };
 
-  /// How deep a notification's `metadata` may nest: a value in the map is one
-  /// level, and each `#Array` or `#Map` it holds adds one. Eight levels hold
-  /// more structure than a service worker's data for one notification needs,
-  /// and keep the recursion that measures a value shallow, so no metadata an
-  /// app passes can exhaust the stack of the call that sends it.
-  public let METADATA_DEPTH_LIMIT : Nat = 8;
-
   public func lane(urgency : ?Types.Urgency) : Nat = switch urgency {
     case (?#high) 0;
     case (null or ?#normal) 1;
@@ -131,12 +125,11 @@ module {
     case (?#veryLow) 3
   };
 
-  /// Adds a notification, or replaces the one its key already names. One
-  /// without a key takes `keylessId`. `null` when the capacity ceiling refused
-  /// it, in which case nothing was evicted and a notification it would have
-  /// replaced is as it was, or when its metadata nests deeper than
-  /// `METADATA_DEPTH_LIMIT`. The caller sweeps first, and counts what that
-  /// finds. What was evicted to make room and no channel
+  /// Adds a notification, already normalized, to expire at `expiresAt`, or
+  /// replaces the one its key already names. One without a key takes
+  /// `keylessId`. `null` when the capacity ceiling refused it, in which case
+  /// nothing was evicted and a notification it would have replaced is as it
+  /// was. What was evicted to make room and no channel
   /// showed comes back as `lost`, whether Internet Identity took it or not and
   /// whether or not the app dismissed it.
   public func add(
@@ -144,14 +137,10 @@ module {
     recipient : Principal,
     notification : Types.Notification,
     keylessId : Nat64,
-    defaultExpiry : Time.Time,
+    expiresAt : Time.Time,
     capacityBytes : Nat,
     now : Time.Time
   ) : ?Added {
-    switch (notification.metadata) {
-      case (?metadata) if (not fitsDepth(metadata, METADATA_DEPTH_LIMIT)) return null;
-      case null {}
-    };
 
     let id = switch (notification.key) {
       case (?key) Ids.keyed(recipient, key);
@@ -185,11 +174,6 @@ module {
     self.content.add(Nat64.compare, id, content);
     self.bytes += size;
     self.bytes -= oldSize;
-
-    let expiresAt = switch (notification.expiresAt) {
-      case (?at) at;
-      case null defaultExpiry
-    };
 
     var hasEarlierDelivery = false;
     switch (self.entries.get(Nat64.compare, id)) {
@@ -624,7 +608,9 @@ module {
 
   /// What content costs in the canister's memory, which holds its text as
   /// UTF-8.
-  func sizeOf(content : Stored) : Nat = bytesOf(content.title) + bytesOf(content.body) + (
+  func sizeOf(content : Stored) : Nat = bytesOf(content.title) + (
+    switch (content.body) { case (?b) bytesOf(b); case null 0 }
+  ) + (
     switch (content.url) { case (?u) bytesOf(u); case null 0 }
   ) + (
     switch (content.metadata) { case (?m) sizeOfMap(m); case null 0 }
@@ -682,30 +668,6 @@ module {
   public func intBytes(int : Int) : Nat {
     let magnitude = if (int >= 0) Int.abs(int) else Int.abs(int + 1);
     natBytes(2 * magnitude)
-  };
-
-  /// Whether every value in a map nests no deeper than `levels`. Stops at the
-  /// limit rather than measuring the whole depth, so a value of any depth is
-  /// refused without recursing through it.
-  func fitsDepth(entries : [(Text, Types.Value)], levels : Nat) : Bool {
-    for ((_, value) in entries.values()) {
-      if (not valueFitsDepth(value, levels)) return false
-    };
-    true
-  };
-
-  func valueFitsDepth(value : Types.Value, levels : Nat) : Bool {
-    if (levels == 0) return false;
-    switch value {
-      case (#Blob(_) or #Text(_) or #Nat(_) or #Int(_)) true;
-      case (#Array(values)) {
-        for (item in values.values()) {
-          if (not valueFitsDepth(item, levels - 1)) return false
-        };
-        true
-      };
-      case (#Map(entries)) fitsDepth(entries, levels - 1)
-    }
   };
 
   func bytesOf(text : Text) : Nat = text.encodeUtf8().size()

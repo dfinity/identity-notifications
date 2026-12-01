@@ -4,6 +4,7 @@ import Int "mo:core/Int";
 import Nat "mo:core/Nat";
 import Principal "mo:core/Principal";
 import Text "mo:core/Text";
+import Time "mo:core/Time";
 import Flush "../src/Internal/Flush";
 import Ids "../src/Internal/Ids";
 import II "../src/Internal/II";
@@ -44,20 +45,27 @@ func user(n : Nat) : Principal = Principal.fromBlob(Text.encodeUtf8("user-" # n.
 func reachable(w : World, p : Principal) = w.known.add(Principal.compare, p, true);
 func noChannel(w : World, p : Principal) = w.known.add(Principal.compare, p, false);
 
-func message(key : Text, urgency : ?Types.Urgency, expiresAt : ?Int) : Types.Notification = {
+func message(key : Text, urgency : ?Types.Urgency, expiresIn : ?Time.Duration) : Types.Notification = {
   title = "New message";
-  body = "hello";
+  body = ?"hello";
   url = null;
   key = ?key;
   urgency;
-  expiresAt;
+  expiresIn;
   funnel = null;
   metadata = null
 };
 
 func send(w : World, to : Principal, note : Types.Notification, now : Int) {
-  ignore w.outbox.add(to, note, 0, now + RETENTION, CAPACITY, now)
+  let lifetime = switch (note.expiresIn) {
+    case (?duration) Time.toNanoseconds(duration);
+    case null RETENTION
+  };
+  ignore w.outbox.add(to, note, 0, now + lifetime, CAPACITY, now)
 };
+
+/// What `Flush.apply` reports, which these scenarios do not look at.
+func noErrors(_ : Types.ErrorKind, _ : Metrics.Occurrence) {};
 
 /// One flush: what Internet Identity would answer, applied the way the mixin
 /// applies it.
@@ -103,7 +111,7 @@ func flush(w : World, now : Int) : { sent : Nat; accepted : Nat } {
   );
 
   let notAccepted = refused.concat(deferrals);
-  Flush.apply(w.outbox, w.pipeline, batch, #answered(notAccepted), now);
+  Flush.apply(w.outbox, w.pipeline, batch, #answered(notAccepted), now, noErrors);
   { sent = batch.size(); accepted = batch.size() - notAccepted.size() }
 };
 
@@ -221,7 +229,7 @@ do {
 do {
   let w = world(10);
   noChannel(w, user(0));
-  send(w, user(0), message("m", null, ?(2 * HOUR)), HOUR);
+  send(w, user(0), message("m", null, ?#nanoseconds(HOUR)), HOUR);
 
   assert flush(w, HOUR).accepted == 0;
   assert w.outbox.backlog() == 1;
@@ -349,7 +357,7 @@ do {
 
   w.outbox.promote(HOUR);
   let batch = w.outbox.take(10);
-  Flush.apply(w.outbox, w.pipeline, batch, #tooMany(4), HOUR);
+  Flush.apply(w.outbox, w.pipeline, batch, #tooMany(4), HOUR, noErrors);
 
   assert w.outbox.backlog() == 10;
 
@@ -376,7 +384,7 @@ do {
     case (#frontendNotListed) {};
     case _ assert false
   };
-  Flush.apply(w.outbox, w.pipeline, batch, outcome, HOUR);
+  Flush.apply(w.outbox, w.pipeline, batch, outcome, HOUR, noErrors);
 
   assert w.outbox.backlog() == 3;
   assert totals(w).dropped == 0;
@@ -394,13 +402,13 @@ do {
   send(w, user(0), message("m", null, null), HOUR);
 
   w.outbox.promote(HOUR);
-  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, noErrors);
   assert w.outbox.backlog() == 1;
   assert flush(w, HOUR + 2_000_000_000).sent == 0;
 
   let later = HOUR + Flush.MISCONFIGURED_RETRY;
   w.outbox.promote(later);
-  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, later);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, later, noErrors);
   assert w.outbox.backlog() == 1;
   assert totals(w).dropped == 0
 };
@@ -456,11 +464,11 @@ do {
 do {
   let w = world(10);
   reachable(w, user(0));
-  send(w, user(0), message("m", null, ?(3 * HOUR)), HOUR);
+  send(w, user(0), message("m", null, ?#nanoseconds(2 * HOUR)), HOUR);
 
   w.outbox.promote(HOUR);
   let batch = w.outbox.take(10);
-  Flush.apply(w.outbox, w.pipeline, batch, #unreachable, HOUR);
+  Flush.apply(w.outbox, w.pipeline, batch, #callFailed("unreachable"), HOUR, noErrors);
 
   assert w.outbox.backlog() == 1;
   assert flush(w, HOUR + 60).sent == 0;

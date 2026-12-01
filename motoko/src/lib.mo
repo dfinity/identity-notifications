@@ -1,14 +1,18 @@
 import Int "mo:core/Int";
+import List "mo:core/List";
 import Nat "mo:core/Nat";
 import Nat64 "mo:core/Nat64";
 import Principal "mo:core/Principal";
+import Text "mo:core/Text";
 import Time "mo:core/Time";
 import Timer "mo:core/Timer";
+import Error "mo:core/Error";
 import CallerInfo "Internal/CallerInfo";
 import Config "Internal/Config";
 import Flush "Internal/Flush";
 import II "Internal/II";
 import Ids "Internal/Ids";
+import Input "Internal/Input";
 import Metrics "Internal/Metrics";
 import Outbox "Internal/Outbox";
 import State "State";
@@ -20,13 +24,13 @@ import Types "Types";
 /// actor {
 ///   // Initialised by the app's migration chain with `NotificationState.initState()`.
 ///   let notificationState : NotificationState.State;
-///   include Notifications<system>(notificationState);
+///   include Notifications<system>(notificationState, null);
 ///
 ///   public shared ({ caller }) func sendMessage(to : Principal, text : Text) : async () {
 ///     notifications.send(to, {
-///       title = "New message"; body = text; url = null;
+///       title = "New message"; body = ?text; url = ?"/chats/7";
 ///       key = ?("chat-" # Principal.toText(caller));
-///       urgency = null; expiresAt = null; funnel = null; metadata = null;
+///       urgency = null; expiresIn = null; funnel = null; metadata = null;
 ///     });
 ///   };
 /// };
@@ -37,8 +41,12 @@ import Types "Types";
 /// `notification_capacity_mb`.
 ///
 /// The app owns the library's stable state, `state`, and its migrations; every
-/// binding here is transient.
-mixin<system>(state : State.State) {
+/// binding here is transient. `onError` is called with each error as it is
+/// seen, from the library's own timer and never inside `send`, so a trap in it
+/// cannot roll back the app's call; it loses that one report and nothing else.
+/// At most 100 reports wait for it, and past that new ones are counted and kept
+/// in `metrics()` but not reported.
+mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
 
   // Transient, so an upgraded canister takes the values this version carries.
   // Stable ones would keep whatever the version that installed it stored.
@@ -47,9 +55,8 @@ mixin<system>(state : State.State) {
   /// which lane drains first, not call timing, so everything waits for it.
   transient let COALESCE : Nat = 2_000_000_000;
 
-  /// Internet Identity's own default, mirrored so the outbox orders and
-  /// expires notifications by the window they actually have.
-  transient let II_DEFAULT_RETENTION : Int = 3_600_000_000_000;
+  /// How many errors wait for `onError`.
+  transient let KEEP_REPORTS : Nat = 100;
 
   /// Read again on an upgrade, so a canister takes the environment it came
   /// back with.
@@ -67,21 +74,56 @@ mixin<system>(state : State.State) {
   transient var flushing : Bool = false;
   transient var senderOverride : ?Principal = null;
 
+  /// Errors waiting for `onError`, oldest first, and whether a timer is set
+  /// to hand them over.
+  transient let reports = List.empty<Types.ErrorSeen>();
+  transient var isReporting : Bool = false;
+
   transient let notifications = object {
 
     /// Sends a notification, or updates the one this recipient's `key` already
     /// names. Never traps, never awaits: a notification is an aside to
-    /// whatever the app was actually doing.
-    public func send<system>(recipient : Principal, notification : Types.Notification) {
+    /// whatever the app was actually doing. Input it cannot use as given is
+    /// fixed, and the notification goes out; see `Types.Notification` for each
+    /// field's limits. What was fixed, and what goes wrong afterwards, shows up
+    /// in `metrics()`.
+    public func send<system>(recipient : Principal, given : Types.Notification) {
+      let now = Time.now();
+      let origin = switch configured {
+        case (#ok(config)) config.origin;
+        case (#err(_)) ""
+      };
+      let { notification; lifetime; issues } = Input.normalize(given, origin);
+      for (issue in issues.values()) {
+        recordError(
+          issue.kind,
+          {
+            field = ?issue.field;
+            value = issue.value;
+            recipient = ?recipient;
+            key = notification.key;
+            detail = issue.detail
+          }
+        )
+      };
+
       // The app asked, so the hour and the funnel it asked in count the ask,
       // whether or not there is anything to send it through.
-      let now = Time.now();
       let hour = Metrics.hourOf(now);
       switch (notification.funnel) {
         case (?name) state.pipeline.openFunnel(name);
         case null {}
       };
       countAsk(hour, notification.funnel, #queued);
+      func refused(kind : Types.ErrorKind, detail : Text) {
+        countAsk(hour, notification.funnel, #dropped);
+        recordError(kind, { field = null; value = null; recipient = ?recipient; key = notification.key; detail })
+      };
+
+      if (recipient.isAnonymous()) {
+        refused(#anonymousRecipient, "the anonymous principal, nobody to send to");
+        return reportErrors<system>()
+      };
 
       switch configured {
         case (#err(why)) {
@@ -92,30 +134,34 @@ mixin<system>(state : State.State) {
           if (sender(config) == null) {
             note(#sender);
             countAsk(hour, notification.funnel, #dropped);
-            return
+            return reportErrors<system>()
           };
           // Before the add, so a send the ceiling refuses still counts what
           // expired.
-          countExpired(state.outbox.sweep(now));
+          countExpiredUnseen(state.outbox.sweep(now));
           let keylessId = nextUnkeyedId;
           if (notification.key == null) nextUnkeyedId := Ids.keyless(keylessId +% 1);
           let added = state.outbox.add(
             recipient,
             notification,
             keylessId,
-            now + II_DEFAULT_RETENTION,
+            now + lifetime,
             config.capacityBytes,
             now
           );
           switch added {
-            case null countAsk(hour, notification.funnel, #dropped);
+            case null refused(#overCapacity, "does not fit " # config.capacityBytes.toText() # " bytes, even after eviction");
             case (?{ lost }) {
-              for (entry in lost.values()) Flush.count(state.pipeline, entry, #dropped);
+              for (entry in lost.values()) {
+                Flush.count(state.pipeline, entry, #dropped);
+                recordError(#evicted, Metrics.forRecipient(entry.recipient, "evicted to make room"))
+              };
               arm<system>()
             }
           }
         }
-      }
+      };
+      reportErrors<system>()
     };
 
     /// Sends through this canister, and trusts it on a pull, in place of the
@@ -134,11 +180,19 @@ mixin<system>(state : State.State) {
       state.outbox.dismiss(recipient, key)
     };
 
+    /// The delivery pipeline, hour by hour, and the last errors.
+    ///
+    /// `recentErrors` holds user data: the values an app passed, such as the
+    /// text of a chat message given as a title, and who they were for. The
+    /// library exposes nothing by itself, so a method an app writes to expose
+    /// metrics returns what it derives from them, such as the hours and the
+    /// funnels, not this record as it is.
     public func metrics() : Types.Metrics = {
       hours = state.pipeline.snapshot();
       funnels = state.pipeline.funnels();
       backlog = state.outbox.backlog();
-      misconfigured = state.misconfigured
+      misconfigured = state.misconfigured;
+      recentErrors = state.pipeline.recentErrors
     };
 
     /// Drops a funnel's row. What it counted goes with it, and notifications
@@ -148,10 +202,43 @@ mixin<system>(state : State.State) {
     }
   };
 
+  /// Counts an error and queues it for `onError`.
+  func recordError(kind : Types.ErrorKind, occurrence : Metrics.Occurrence) {
+    let seen = state.pipeline.recordError(Time.now(), kind, occurrence);
+    switch onError {
+      case (?_) if (reports.size() < KEEP_REPORTS) reports.add(seen);
+      case null {}
+    }
+  };
+
+  /// Hands the errors waiting for `onError` over from a timer of the
+  /// library's own.
+  func reportErrors<system>() {
+    if (isReporting or reports.size() == 0) return;
+    isReporting := true;
+    ignore Timer.setTimer<system>(#nanoseconds(0), handOverReports)
+  };
+
+  /// Takes the waiting errors and calls `onError` with each in a message of
+  /// its own, so a trap in it rolls back that call alone, losing that report,
+  /// rather than leaving the others queued with nothing set to hand them over.
+  func handOverReports() : async () {
+    isReporting := false;
+    let ?handler = onError else return;
+    let taken = reports.toArray();
+    reports.clear();
+    for (report in taken.values()) {
+      try { await async { handler(report) } } catch (_) {}
+    }
+  };
+
   /// What expired with Internet Identity holding it and no channel ever
   /// showing it, which is the delivery pipeline's quietest loss.
-  func countExpired(expired : [Outbox.Entry]) {
-    for (entry in expired.values()) Flush.count(state.pipeline, entry, #dropped)
+  func countExpiredUnseen(expired : [Outbox.Entry]) {
+    for (entry in expired.values()) {
+      Flush.count(state.pipeline, entry, #dropped);
+      recordError(#expiredUnseen, Metrics.forRecipient(entry.recipient, "expired with no channel showing it"))
+    }
   };
 
   /// A step of a notification that has no entry yet: the ask itself.
@@ -169,7 +256,16 @@ mixin<system>(state : State.State) {
     id : Nat64
   ) : async ?Types.Content {
     if (not isReaderOf(id, caller)) return null;
-    state.outbox.contentOf(id, Time.now())
+    let ?content = state.outbox.contentOf(id, Time.now()) else return null;
+    // A path is joined to the frontend as it is configured now, so what is
+    // queued follows a switch between frontends of one derivation origin.
+    switch (content.url, configured) {
+      case (?path, #ok(config)) if (path.startsWith(#char '/')) return ?{
+        content with url = ?Input.absolute(config.origin, path)
+      };
+      case _ {}
+    };
+    ?content
   };
 
   /// Delivered. Content stays until it expires, because another of the user's
@@ -229,7 +325,16 @@ mixin<system>(state : State.State) {
     case null config.sender
   };
 
+  /// Records what keeps notifications in the outbox: the current state, and
+  /// one more error of its kind for this attempt.
   func note(why : Types.Misconfigured) {
+    let (kind, detail) : (Types.ErrorKind, Text) = switch why {
+      case (#origin) (#originUnset, "notification_origin is unset or empty");
+      case (#sender) (#senderUnset, "notification_sender is unset or not a principal");
+      case (#notAuthorizedSender) (#notAuthorizedSender, "the application does not list this canister as a sender");
+      case (#notListedFrontend) (#notListedFrontend, "the derivation origin does not list notification_origin")
+    };
+    recordError(kind, Metrics.about(detail));
     switch state.misconfigured {
       case (?current) if (current.why == why) return;
       case null {}
@@ -270,7 +375,10 @@ mixin<system>(state : State.State) {
     armed := ?(
       Timer.setTimer<system>(
         #nanoseconds(Int.abs(at - now)),
-        func() : async () { await flush() }
+        func() : async () {
+          await flush();
+          reportErrors<system>()
+        }
       ),
       at
     )
@@ -283,7 +391,7 @@ mixin<system>(state : State.State) {
     // Expired content goes, and is counted, whatever the configuration. A
     // flush that stops at a misconfiguration wakes only for the next expiry.
     let now = Time.now();
-    countExpired(state.outbox.sweep(now));
+    countExpiredUnseen(state.outbox.sweep(now));
 
     let config = switch configured {
       case (#err(why)) { note(why); return armForExpiry<system>() };
@@ -297,7 +405,8 @@ mixin<system>(state : State.State) {
     state.outbox.promote(now);
     let (batch, expired) = state.outbox.sendable(state.outbox.take(state.batchLimit), now);
     for (entry in expired.values()) {
-      Flush.count(state.pipeline, entry, #dropped)
+      Flush.count(state.pipeline, entry, #dropped);
+      recordError(#expiredUnsent, Metrics.forRecipient(entry.recipient, "expired before it was sent"))
     };
 
     // Nothing is sendable yet: a parked entry still has its turn coming.
@@ -310,8 +419,8 @@ mixin<system>(state : State.State) {
           Flush.arg(config.origin, config.derivationOrigin, batch)
         )
       )
-    } catch (_) {
-      #unreachable
+    } catch (error) {
+      #callFailed("reject code " # debug_show (error.code()) # ": " # error.message())
     };
     flushing := false;
 
@@ -322,10 +431,17 @@ mixin<system>(state : State.State) {
       // Internet Identity took a notification, so nothing is misconfigured any
       // more.
       case (#answered(notAccepted)) if (Flush.hasAccepted(batch, notAccepted)) state.misconfigured := null;
-      case (#unreachable) {}
+      case (#callFailed(_) or #internalError(_)) {}
     };
 
-    Flush.apply(state.outbox, state.pipeline, batch, outcome, now);
+    Flush.apply(
+      state.outbox,
+      state.pipeline,
+      batch,
+      outcome,
+      now,
+      recordError
+    );
     arm<system>()
   };
 

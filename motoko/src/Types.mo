@@ -9,11 +9,27 @@ module {
   public type Urgency = { #veryLow; #low; #normal; #high };
 
   /// What the app describes when it sends.
+  ///
+  /// `send` never refuses one for its fields: what does not fit is fixed, the
+  /// notification goes out, and what was fixed is counted in `metrics()` as an
+  /// `ErrorKind`. Lengths count Unicode scalar values (`Char`s).
   public type Notification = {
+    /// At most 128 characters, longer is cut with "…". Line breaks and tabs
+    /// become spaces, and other control characters and bidi overrides are
+    /// removed. An empty title goes out blank.
     title : Text;
-    body : Text;
-    /// Where acting on it takes them. Must be on the sending origin or one of
-    /// its alternative origins; Internet Identity refuses anything else.
+    /// At most 1024 characters, longer is cut with "…". Line breaks are kept;
+    /// other control characters and bidi overrides are removed.
+    body : ?Text;
+    /// Where acting on it takes them: a path on this frontend, such as
+    /// `/chats/7`, which a device gets with `notification_origin` in front of
+    /// it, or an absolute `https://` url, such as one on another frontend of
+    /// the same derivation origin, which Internet Identity checks when the
+    /// notification is tapped. An absolute url on `notification_origin` is
+    /// kept as its path, and `chats/7` is read as `/chats/7`. Spaces and
+    /// characters that are not ASCII are percent-encoded. Any other scheme,
+    /// `//host`, or a url past 2048 characters is dropped, so a tap opens the
+    /// app's root.
     url : ?Text;
     /// What this notification is about. Sending again with the same key
     /// updates that notification rather than adding another, and it is what
@@ -21,21 +37,23 @@ module {
     key : ?Text;
     /// `null` is `#normal`.
     urgency : ?Urgency;
-    /// How long this notification is worth showing. `null` is Internet
-    /// Identity's default retention of an hour, and a deadline past the day it
-    /// keeps one for is cut to that.
-    expiresAt : ?Time.Time;
+    /// How long this notification is worth showing, from when it is sent.
+    /// `null`, or zero, is Internet Identity's default retention of an hour,
+    /// and more than the day it keeps one for is cut to a day.
+    expiresIn : ?Time.Duration;
     /// Which funnel to count this notification in, on top of the hour it was
-    /// sent in. One campaign, one kind of notification — whatever the app wants
+    /// sent in. One campaign, one kind of notification: whatever the app wants
     /// to read a conversion rate for. A funnel costs a row until it is
     /// forgotten, so a label per notification is an unbounded set of
-    /// one-notification funnels.
+    /// one-notification funnels. At most 64 characters, longer is cut, and
+    /// control characters are removed; an empty name is no funnel.
     funnel : ?Text;
     /// Data for the app's own service worker, delivered with the content to the
     /// recipient's devices and never shown by Internet Identity: whatever the
     /// worker needs to render the notification its own way. An ICRC-3 map from
     /// text to `Value`; everything in it counts toward the capacity ceiling, each
-    /// value and each map entry 8 bytes on top of what it holds.
+    /// value and each map entry 8 bytes on top of what it holds. Metadata
+    /// nested more than 8 deep is dropped, and the rest is sent.
     metadata : ?[(Text, Value)]
   };
 
@@ -53,7 +71,11 @@ module {
   /// canister.
   public type Content = {
     title : Text;
-    body : Text;
+    /// `null` where the app sent none, so a worker passes no body rather than
+    /// an empty one.
+    body : ?Text;
+    /// Absolute: a path the app sent has `notification_origin` in front of
+    /// it, as it is configured when the content is pulled.
     url : ?Text;
     /// The `metadata` of the `Notification` the app sent, for its own service
     /// worker. Never shown by Internet Identity.
@@ -68,8 +90,8 @@ module {
   /// stages read as one funnel: of `queued`, how many Internet Identity took,
   /// of those how many a channel showed, and of those how many were acted on.
   ///
-  /// `deferred` is not a stage — Internet Identity asking to be tried later
-  /// delays a notification rather than losing it — and a notification still on
+  /// `deferred` is not a stage (Internet Identity asking to be tried later
+  /// delays a notification rather than losing it), and a notification still on
   /// its way is in none of the later counts yet, so gaps in a window that has
   /// not settled are not yet losses.
   public type Counts = {
@@ -92,7 +114,105 @@ module {
   public type Bucket = {
     /// The instant the hour begins, nanoseconds since the epoch.
     start : Time.Time;
-    counts : Counts
+    counts : Counts;
+    /// How often each kind of error happened in this hour, the hour it
+    /// happened rather than the one its notification was sent in. Only the
+    /// kinds seen that hour.
+    errors : [(ErrorKind, Nat)]
+  };
+
+  /// Something that stopped or changed a notification: input `send` fixed or
+  /// could not use, a refusal or failure from Internet Identity, a
+  /// configuration that keeps notifications in the outbox, or a notification
+  /// lost without any channel showing it. Internet Identity asking for a later
+  /// retry is no error; it is `Counts.deferred`.
+  public type ErrorKind = {
+    /// The title was empty after trimming, and went out blank.
+    #titleEmpty;
+    /// The title was longer than 128 characters, and was cut.
+    #titleTooLong;
+    /// The title held line breaks, tabs, other control characters or bidi
+    /// overrides.
+    #titleCharacters;
+    /// The body was longer than 1024 characters, and was cut.
+    #bodyTooLong;
+    /// The body held control characters other than line breaks, or bidi
+    /// overrides.
+    #bodyCharacters;
+    /// The url was no path or `https://` url, or held whitespace or control
+    /// characters. It was fixed, or dropped where it could not be.
+    #urlInvalid;
+    /// The url was longer than 2048 characters, and was dropped.
+    #urlTooLong;
+    /// `expiresIn` was zero, and the default hour was used.
+    #expiryZero;
+    /// `expiresIn` was more than a day, and was cut to a day.
+    #expiryTooFar;
+    /// The funnel was empty, longer than 64 characters, or held control
+    /// characters.
+    #funnelInvalid;
+    /// The metadata nested more than 8 deep, and was dropped.
+    #metadataTooDeep;
+    /// The notification did not fit the capacity even after eviction, and was
+    /// dropped.
+    #overCapacity;
+    /// The recipient was the anonymous principal, and the notification was
+    /// dropped.
+    #anonymousRecipient;
+    /// Internet Identity knows no such recipient for this application. Tried
+    /// once more later, then dropped.
+    #noSuchRecipient;
+    /// The recipient has no channel to deliver to. Tried once more later, then
+    /// dropped.
+    #noChannel;
+    /// The call to Internet Identity failed; the detail has the reject code
+    /// and message. The batch is tried again.
+    #callFailed;
+    /// Internet Identity answered with an internal error; the detail has its
+    /// message. The batch is tried again.
+    #internalCanisterError;
+    /// The batch was larger than Internet Identity takes; the detail has its
+    /// limit. Sent again in smaller batches.
+    #batchTooLarge;
+    /// `notification_origin` is unset or empty.
+    #originUnset;
+    /// `notification_sender` is unset or not a principal.
+    #senderUnset;
+    /// The application does not publish this canister as one of its senders.
+    #notAuthorizedSender;
+    /// The application at `notification_derivation_origin` does not list
+    /// `notification_origin` among its alternative origins.
+    #notListedFrontend;
+    /// Its window closed before Internet Identity took it.
+    #expiredUnsent;
+    /// Internet Identity took it, and its window closed without any channel
+    /// showing it.
+    #expiredUnseen;
+    /// Evicted to make room for a newer notification before any channel
+    /// showed it.
+    #evicted
+  };
+
+  /// One kind of error as it was last seen, and how often. Repeats of the same
+  /// kind with the same value are one entry.
+  ///
+  /// It holds user data: the value an app passed, such as the text of a chat
+  /// message given as a title, and who the notification was for.
+  public type ErrorSeen = {
+    kind : ErrorKind;
+    /// The field of the `Notification` it is about, such as `"title"`.
+    field : ?Text;
+    /// The value the app gave, cut to 256 characters.
+    value : ?Text;
+    recipient : ?Principal;
+    /// The key the app gave, cut to 256 characters.
+    key : ?Text;
+    /// What happened, such as "412 characters, cut to 128", or Internet
+    /// Identity's message.
+    detail : Text;
+    firstAt : Time.Time;
+    lastAt : Time.Time;
+    count : Nat
   };
 
   /// What became of the notifications an app labelled with one funnel name.
@@ -120,6 +240,9 @@ module {
     funnels : [Funnel];
     /// Notifications waiting for Internet Identity to accept them.
     backlog : Nat;
-    misconfigured : ?{ why : Misconfigured; since : Time.Time }
+    /// What keeps notifications in the outbox now, and since when.
+    misconfigured : ?{ why : Misconfigured; since : Time.Time };
+    /// The last 50 errors, newest first. Holds user data: see `ErrorSeen`.
+    recentErrors : [ErrorSeen]
   }
 }

@@ -76,13 +76,55 @@
   notification counted as dropped when it expired, as if no channel had shown
   it.
 
+* `send` checks every field and fixes what does not fit rather than refusing
+  the notification: a title is one line of at most 128 characters, a body at
+  most 1024, a url at most 2048, a funnel at most 64, longer text is cut with
+  "…", and control characters and bidi overrides are removed. An empty title
+  goes out blank. These bound what one call can store, so code that passes user
+  input straight through cannot push other notifications out with one large
+  body.
+* A `url` is best given as a path, such as `/chats/7`: the library stores it
+  and puts `notification_origin` in front of it when a device pulls the
+  content, so the app never needs its own origin, and queued notifications
+  follow a switch between frontends of one derivation origin. An absolute url
+  on `notification_origin` is stored as its path, `chats/7` is read as
+  `/chats/7`, and spaces and characters that are not ASCII are
+  percent-encoded. An absolute `https://` url elsewhere is kept; any other
+  scheme, or `//host`, is dropped, so a tap opens the app's root.
+* Breaking change: `Notification::body` is an `Option<String>`, and so is
+  `Content::body`, `opt text` in the candid, so a worker passes no body rather
+  than an empty one.
+* Breaking change: `Notification::expires_at`, an instant, is now
+  `expires_in`, a `std::time::Duration` from when the notification is sent.
+  Zero is the default hour, and more than a day is cut to a day.
+* Metadata nested more than 8 deep is dropped on its own, and the rest of the
+  notification is sent; the whole notification was dropped.
+* A notification for the anonymous principal is dropped, and counted.
+* Breaking change: `metrics()` reports errors. `Bucket` has `errors`, how often
+  each `ErrorKind` happened in that hour, and `Metrics` has `recent_errors`, the
+  last 50 as `ErrorSeen`, newest first, an exact repeat updating its entry. They
+  cover input `send` fixed, refusals and failed calls to Internet Identity, the
+  configuration problems `misconfigured` reports, now counted once per attempt,
+  and notifications lost without any channel showing them. `recent_errors`
+  holds user data, so a method an app writes to expose metrics returns what it
+  derives from them, not `Metrics` as it is.
+* Breaking change: `init` takes a third argument, `on_error`, a function called
+  with each error from the library's own timer, never inside `send`. At most
+  100 reports wait for it. `None` keeps to `metrics()`.
+
 ### Upgrading from 0.1
 
 1. Pass a fourth `MemoryId`, one nothing else in the canister uses, as
-   `Memories.state`.
+   `Memories.state`, and `None`, or an error handler, as `init`'s third
+   argument.
 2. Handle `Misconfigured::NotListedFrontend` in any `match` that names every
    variant.
-3. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
+3. Wrap each notification's `body` in `Some`, replace `expires_at` with
+   `expires_in`, and give `url` as a path where it is on the app's own
+   frontend.
+4. Return what the app derives from `metrics()` in any method that exposes it,
+   rather than `Metrics` with its `recent_errors`.
+5. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
    notifications still queued are dropped, and nothing traps.
 
 ## 0.1.2

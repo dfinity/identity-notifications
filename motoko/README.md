@@ -16,7 +16,7 @@ import Principal "mo:core/Principal";
 
 actor {
   let notificationState = NotificationState.initState();
-  include Notifications<system>(notificationState);
+  include Notifications<system>(notificationState, null);
 
   public shared ({ caller }) func sendMessage(to : Principal, text : Text) : async () {
     // ... store the message ...
@@ -25,11 +25,11 @@ actor {
       to,
       {
         title = "New message";
-        body = text;
-        url = ?("https://chat.example.com/chats/" # caller.toText());
+        body = ?text;
+        url = ?("/chats/" # caller.toText());
         key = ?("chat-" # caller.toText());
         urgency = null;
-        expiresAt = null;
+        expiresIn = null;
         funnel = null;
         metadata = null;
       },
@@ -42,6 +42,26 @@ The `url` opens the conversation and the `key` names it, so the next message
 from that sender replaces the notification instead of stacking another beside
 it.
 
+`send` never refuses a notification for what is in it. Input that does not fit
+is fixed and the notification goes out: a title is one line of at most 128
+characters, a body at most 1024, a funnel at most 64, longer text is cut with
+"…", and control characters and bidi overrides are removed. A url is best given
+as a path such as `/chats/7`: the library joins it to `notification_origin`
+when a device pulls the content, so the app never needs its own origin. An
+absolute `https://` url is kept, for another frontend of the same derivation
+origin; any other scheme is dropped. `expiresIn` is how long the notification
+is worth showing, an hour by default and at most a day. Each field's rules are
+on `Types.Notification`.
+
+What was fixed, and everything that stops a notification afterwards, is an
+`Types.ErrorKind` counted per hour in `metrics().hours`, and the last 50 are in
+`metrics().recentErrors` with the value that caused them. Those hold user data,
+such as the text of a message given as a title, so a method the app writes to
+expose metrics returns what it derives from them, such as the hours and the
+funnels, and not `Types.Metrics` as it is. To hear about each error as it happens,
+pass a function as the mixin's second argument in place of `null`; it is called
+from the library's own timer, never inside `send`.
+
 `metadata` is data for the app's own service worker, delivered with the
 notification's content and never shown by Internet Identity: whatever the
 worker needs to render the notification its own way, such as an identifier to
@@ -53,7 +73,7 @@ Two more calls complete the surface:
 
 ```motoko
 notifications.dismiss(recipient, "chat-" # sender.toText());  // no longer needed
-notifications.metrics();                         // the pipeline, hour by hour
+notifications.metrics();                         // the pipeline, hour by hour, and the last errors
 ```
 
 Types come from their own module:

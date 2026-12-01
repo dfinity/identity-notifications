@@ -20,8 +20,8 @@
 //!         to,
 //!         Notification {
 //!             title: "New message".into(),
-//!             body: text,
-//!             url: Some(format!("https://chat.example.com/chats/{from}")),
+//!             body: Some(text),
+//!             url: Some(format!("/chats/{from}")),
 //!             key: Some(format!("chat-{from}")),
 //!             ..Default::default()
 //!         },
@@ -45,22 +45,19 @@ use ic_stable_structures::DefaultMemoryImpl;
 use internal::config::{self, Config};
 use internal::flush::{self, Outcome};
 use internal::ii;
+use internal::input::{self, Normalized};
 pub use internal::store::Memories;
-use internal::store::{Entry, Event, Store};
-use std::cell::RefCell;
+use internal::store::{Entry, Event, Occurrence, Store};
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 pub use types::{
-    Bucket, Content, Metrics, Misconfigured, MisconfiguredSince, Notification, NotificationId,
-    SenderInfo, Urgency, Value,
+    Bucket, Content, Counts, ErrorKind, ErrorSeen, Funnel, Metrics, Misconfigured,
+    MisconfiguredSince, Notification, NotificationId, SenderInfo, Urgency, Value,
 };
 
 /// How long sends accumulate before one call carries them. Urgency decides
 /// lane order, not call timing, so everything waits for it.
 const COALESCE: Duration = Duration::from_secs(2);
-
-/// Internet Identity's own default, mirrored so the outbox orders and expires
-/// notifications by the window they actually have.
-const II_DEFAULT_RETENTION_NS: u64 = 60 * 60 * 1_000_000_000;
 
 thread_local! {
     /// Everything durable is in stable memory; what is here is the handle to
@@ -71,9 +68,14 @@ thread_local! {
     /// its place.
     static ARMED: RefCell<Option<(TimerId, u64)>> = const { RefCell::new(None) };
     static FLUSHING: RefCell<bool> = const { RefCell::new(false) };
+    /// What the app handed `init` to hear about errors.
+    static ON_ERROR: Cell<Option<fn(&ErrorSeen)>> = const { Cell::new(None) };
+    /// A timer is set to hand the waiting errors to `ON_ERROR`.
+    static IS_REPORTING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Hands the library the stable memories it keeps everything in.
+/// Hands the library the stable memories it keeps everything in, and
+/// optionally a function to call with each error as it is seen.
 ///
 /// Call it from `#[init]` **and** `#[post_upgrade]`. Nothing is serialised or
 /// restored on upgrade: the maps are already where they were. Where `state`
@@ -101,11 +103,22 @@ thread_local! {
 ///                 metrics: MemoryId::new(12),
 ///                 state: MemoryId::new(13),
 ///             },
+///             None,
 ///         )
 ///     });
 /// }
 /// ```
-pub fn init(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories) {
+///
+/// `on_error` is called from the library's own timer, never inside [`send`],
+/// so a trap in it cannot roll back the app's call; it loses the reports
+/// handed to it with it and nothing else. At most 100 reports wait for it, and
+/// past that new ones are counted and kept in [`metrics`] but not reported.
+pub fn init(
+    manager: &MemoryManager<DefaultMemoryImpl>,
+    memories: Memories,
+    on_error: Option<fn(&ErrorSeen)>,
+) {
+    ON_ERROR.set(on_error);
     STORE.set(Some(Store::new(manager, memories, time())));
 
     // A timer does not survive an upgrade, so an outbox that did needs one.
@@ -121,9 +134,19 @@ fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> Option<T> {
 /// names.
 ///
 /// Never traps and never awaits, so it cannot fail the call it is made from.
-/// What goes wrong afterwards shows up in [`metrics`].
+/// Input it cannot use as given is fixed, and the notification goes out; see
+/// [`Notification`] for each field's limits. What was fixed, and what goes
+/// wrong afterwards, shows up in [`metrics`].
 pub fn send(recipient: Principal, notification: Notification) {
     let now = time();
+    let config = configured();
+    let origin = config.as_ref().map_or("", |config| config.origin.as_str());
+    let key = notification.key.clone();
+    let Normalized {
+        notification,
+        lifetime,
+        issues,
+    } = input::normalize(notification, origin);
 
     // The app asked, so the hour and the funnel it asked in count the ask,
     // whether or not there is anything to send it through.
@@ -131,6 +154,19 @@ pub fn send(recipient: Principal, notification: Notification) {
         let funnel = store.funnel_of(&notification);
         store.record(now, Event::Queued, 1);
         store.record_in_funnel(funnel, Event::Queued, 1);
+        for issue in issues {
+            store.record_error(
+                now,
+                issue.kind,
+                Occurrence {
+                    field: Some(issue.field.to_string()),
+                    value: issue.value,
+                    recipient: Some(recipient),
+                    key: key.clone(),
+                    detail: issue.detail,
+                },
+            );
+        }
         funnel
     })
     .unwrap_or_default();
@@ -138,12 +174,38 @@ pub fn send(recipient: Principal, notification: Notification) {
         store.record(now, Event::Dropped, 1);
         store.record_in_funnel(funnel, Event::Dropped, 1);
     };
+    let refused = |store: &mut Store, kind: ErrorKind, detail: String| {
+        dropped(store);
+        store.record_error(
+            now,
+            kind,
+            Occurrence {
+                recipient: Some(recipient),
+                key: key.clone(),
+                detail,
+                ..Occurrence::default()
+            },
+        );
+    };
 
-    let config = match configured() {
+    if recipient == Principal::anonymous() {
+        with_store(|store| {
+            refused(
+                store,
+                ErrorKind::AnonymousRecipient,
+                "the anonymous principal, nobody to send to".into(),
+            )
+        });
+        report_errors();
+        return;
+    }
+
+    let config = match config {
         Ok(config) => config,
         Err(why) => {
             note(why, now);
             with_store(dropped);
+            report_errors();
             return;
         }
     };
@@ -151,19 +213,28 @@ pub fn send(recipient: Principal, notification: Notification) {
     if sender(&config).is_none() {
         note(Misconfigured::Sender, now);
         with_store(dropped);
+        report_errors();
         return;
     }
 
+    let lifetime = u64::try_from(lifetime.as_nanos()).unwrap_or(u64::MAX);
     let added = with_store(|store| {
         let added = store.add(
             recipient,
             notification,
-            now + II_DEFAULT_RETENTION_NS,
+            now.saturating_add(lifetime),
             config.capacity_bytes as u64,
             now,
         );
         if added.is_none() {
-            dropped(store);
+            refused(
+                store,
+                ErrorKind::OverCapacity,
+                format!(
+                    "does not fit {} bytes, even after eviction",
+                    config.capacity_bytes
+                ),
+            );
         }
         added
     });
@@ -172,6 +243,7 @@ pub fn send(recipient: Principal, notification: Notification) {
     if let Some(Some(_)) = added {
         arm();
     }
+    report_errors();
 }
 
 /// Sends through this canister, and trusts it on a pull, in place of the
@@ -205,19 +277,27 @@ pub fn dismiss(recipient: Principal, key: &str) {
     with_store(|store| store.dismiss(recipient, key));
 }
 
-/// The delivery pipeline, hour by hour.
+/// The delivery pipeline, hour by hour, and the last errors.
+///
+/// `recent_errors` holds user data: the values an app passed, such as the text
+/// of a chat message given as a title, and who they were for. The library
+/// exposes nothing by itself, so a method an app writes to expose metrics
+/// returns what it derives from them, such as the hours and the funnels, not
+/// this struct as it is.
 pub fn metrics() -> Metrics {
     with_store(|store| Metrics {
         hours: store.hours(),
         funnels: store.funnels(),
         backlog: store.backlog(),
         misconfigured: store.misconfigured(),
+        recent_errors: store.recent_errors(),
     })
     .unwrap_or(Metrics {
         hours: Vec::new(),
         funnels: Vec::new(),
         backlog: 0,
         misconfigured: None,
+        recent_errors: Vec::new(),
     })
 }
 
@@ -228,7 +308,15 @@ pub fn notification_content(id: NotificationId) -> Option<Content> {
     if !is_reader_of(id) {
         return None;
     }
-    with_store(|store| store.content_of(id, time())).flatten()
+    let mut content = with_store(|store| store.content_of(id, time())).flatten()?;
+    // A path is joined to the frontend as it is configured now, so what is
+    // queued follows a switch between frontends of one derivation origin.
+    if let (Some(path), Ok(config)) = (content.url.as_deref(), configured()) {
+        if path.starts_with('/') {
+            content.url = Some(input::absolute(&config.origin, path));
+        }
+    }
+    Some(content)
 }
 
 /// Records that a channel showed the notification.
@@ -247,7 +335,7 @@ macro_rules! endpoints {
     () => {
         // The type is imported rather than named in the signature, and
         // `ic_cdk` is left unqualified, because `ic_cdk::export_candid!`
-        // re-parses these signatures and chokes on a leading `::` — which is
+        // re-parses these signatures and chokes on a leading `::`, which is
         // exactly what `$crate` expands to.
         use $crate::types::Content as IiNotificationContent;
 
@@ -278,8 +366,72 @@ fn sender(config: &Config) -> Option<Principal> {
     SENDER.with_borrow(|sender| *sender).or(config.sender)
 }
 
+/// Records what keeps notifications in the outbox: the current state, and one
+/// more error of its kind for this attempt.
 fn note(why: Misconfigured, now: u64) {
-    with_store(|store| store.note(why, now));
+    let (kind, detail) = match why {
+        Misconfigured::Origin => (
+            ErrorKind::OriginUnset,
+            "notification_origin is unset or empty",
+        ),
+        Misconfigured::Sender => (
+            ErrorKind::SenderUnset,
+            "notification_sender is unset or not a principal",
+        ),
+        Misconfigured::NotAuthorizedSender => (
+            ErrorKind::NotAuthorizedSender,
+            "the application does not list this canister as a sender",
+        ),
+        Misconfigured::NotListedFrontend => (
+            ErrorKind::NotListedFrontend,
+            "the derivation origin does not list notification_origin",
+        ),
+    };
+    with_store(|store| {
+        store.note(why, now);
+        store.record_error(
+            now,
+            kind,
+            Occurrence {
+                detail: detail.into(),
+                ..Occurrence::default()
+            },
+        );
+    });
+}
+
+/// Hands the errors waiting for the app's handler over from a timer of the
+/// library's own. Without a handler, nothing waits.
+fn report_errors() {
+    if ON_ERROR.get().is_none() {
+        with_store(Store::take_reports);
+        return;
+    }
+    if IS_REPORTING.get() || !with_store(|store| store.has_reports()).unwrap_or(false) {
+        return;
+    }
+    IS_REPORTING.set(true);
+    set_timer(Duration::ZERO, hand_over_reports());
+}
+
+/// Takes the waiting errors, and calls the handler with them from one more
+/// timer: a trap in the handler then rolls back that timer alone, losing those
+/// reports, rather than leaving them queued with nothing set to hand them
+/// over.
+async fn hand_over_reports() {
+    IS_REPORTING.set(false);
+    let Some(handler) = ON_ERROR.get() else {
+        return;
+    };
+    let reports = with_store(Store::take_reports).unwrap_or_default();
+    if reports.is_empty() {
+        return;
+    }
+    set_timer(Duration::ZERO, async move {
+        for report in &reports {
+            handler(report);
+        }
+    });
 }
 
 /// Internet Identity pulling this notification for its account, or that
@@ -352,6 +504,11 @@ fn arm_at(due: Option<u64>) {
 }
 
 async fn flush_once() {
+    flush().await;
+    report_errors();
+}
+
+async fn flush() {
     use Outcome::*;
 
     ARMED.set(None);
@@ -408,7 +565,7 @@ async fn flush_once() {
                 with_store(|store| store.clear_misconfigured());
             }
         }
-        Unreachable => {}
+        CallFailed(_) | InternalError(_) => {}
     }
 
     with_store(|store| flush::apply(store, batch, outcome, now));
@@ -425,7 +582,8 @@ async fn send_batch(sender: Principal, config: &Config, batch: &[Entry]) -> Outc
 
     match response.map(|reply| reply.candid::<ii::SendNotificationResult>()) {
         Ok(Ok(result)) => flush::outcome_of(result),
-        Ok(Err(_)) | Err(_) => Outcome::Unreachable,
+        Ok(Err(error)) => Outcome::CallFailed(format!("the reply did not decode: {error}")),
+        Err(error) => Outcome::CallFailed(error.to_string()),
     }
 }
 

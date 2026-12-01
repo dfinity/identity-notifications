@@ -2,7 +2,8 @@
 //! batch, makes the call, and hands the answer back here.
 
 use super::ii;
-use super::store::{Entry, Event, Store};
+use super::store::{Entry, Event, Occurrence, Store};
+use crate::types::ErrorKind;
 use std::collections::HashMap;
 
 /// How long a batch the application's configuration refused waits before it is
@@ -21,8 +22,10 @@ pub enum Outcome {
     /// The application at the derivation origin does not list the frontend
     /// among its alternative origins.
     FrontendNotListed,
-    /// The call itself failed.
-    Unreachable,
+    /// The call itself failed, with the reject code and message.
+    CallFailed(String),
+    /// Internet Identity answered with an internal error, and its message.
+    InternalError(String),
 }
 
 pub fn arg(
@@ -65,22 +68,47 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
                     }
                     Some(Deferred { retry_after }) => {
                         store.record_for(&entry, Event::Deferred, 1);
-                        store.defer(entry, *retry_after);
+                        store.defer(entry, *retry_after, now);
                     }
                     // No such recipient, or no channel: the user fixes both,
                     // and has until the notification expires to do it.
-                    Some(_) => store.park(entry, now),
+                    Some(NoSuchRecipient) => {
+                        store.record_error(
+                            now,
+                            ErrorKind::NoSuchRecipient,
+                            Occurrence::for_recipient(
+                                entry.recipient,
+                                "refused: no such recipient",
+                            ),
+                        );
+                        store.park(entry, now);
+                    }
+                    Some(NoChannel) => {
+                        store.record_error(
+                            now,
+                            ErrorKind::NoChannel,
+                            Occurrence::for_recipient(entry.recipient, "refused: no channel"),
+                        );
+                        store.park(entry, now);
+                    }
                 }
             }
         }
 
-        Unreachable => {
-            for entry in batch {
-                store.park(entry, now);
-            }
+        CallFailed(detail) => park_all(store, batch, ErrorKind::CallFailed, detail, now),
+        InternalError(detail) => {
+            park_all(store, batch, ErrorKind::InternalCanisterError, detail, now)
         }
 
-        TooMany(_) => {
+        TooMany(limit) => {
+            store.record_error(
+                now,
+                ErrorKind::BatchTooLarge,
+                Occurrence {
+                    detail: format!("{} sent, Internet Identity takes {limit}", batch.len()),
+                    ..Occurrence::default()
+                },
+            );
             for entry in batch {
                 store.requeue(entry, now);
             }
@@ -90,9 +118,25 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
         // configuration changes: later, without spending the second attempt.
         NotAuthorized | FrontendNotListed => {
             for entry in batch {
-                store.defer(entry, now + MISCONFIGURED_RETRY_NS);
+                store.defer(entry, now + MISCONFIGURED_RETRY_NS, now);
             }
         }
+    }
+}
+
+/// A call that failed as a whole: counted once, and every notification in it
+/// gets its later attempt, or is given up on where it has had it.
+fn park_all(store: &mut Store, batch: Vec<Entry>, kind: ErrorKind, detail: String, now: u64) {
+    store.record_error(
+        now,
+        kind,
+        Occurrence {
+            detail,
+            ..Occurrence::default()
+        },
+    );
+    for entry in batch {
+        store.park(entry, now);
     }
 }
 
@@ -116,7 +160,7 @@ pub fn outcome_of(result: ii::SendNotificationResult) -> Outcome {
             TooManyNotifications { limit } => Outcome::TooMany(limit as usize),
             NoSuchSender => Outcome::NotAuthorized,
             NoSuchFrontend => Outcome::FrontendNotListed,
-            InternalCanisterError(_) => Outcome::Unreachable,
+            InternalCanisterError(message) => Outcome::InternalError(message),
         },
     }
 }

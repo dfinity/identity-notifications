@@ -23,22 +23,13 @@ func addId(o : Outbox.State, recipient : Principal, notification : Types.Notific
   case null null
 };
 
-func note(title : Text, key : ?Text, urgency : ?{ #veryLow; #low; #normal; #high }) : {
-  title : Text;
-  body : Text;
-  url : ?Text;
-  key : ?Text;
-  urgency : ?{ #veryLow; #low; #normal; #high };
-  expiresAt : ?Int;
-  funnel : ?Text;
-  metadata : ?[(Text, Types.Value)]
-} = {
+func note(title : Text, key : ?Text, urgency : ?{ #veryLow; #low; #normal; #high }) : Types.Notification = {
   title;
-  body = "b";
+  body = ?"b";
   url = null;
   key;
   urgency;
-  expiresAt = null;
+  expiresIn = null;
   funnel = null;
   metadata = null
 };
@@ -113,23 +104,6 @@ do {
   assert addId(o, alice, note("x", ?"x", null), 0, HOUR, tiny, 0) != null
 };
 
-// Metadata nesting to the limit is kept, and deeper is refused.
-do {
-  func nested(levels : Nat) : Types.Notification {
-    var value : Types.Value = #Text "leaf";
-    var level = 1;
-    while (level < levels) {
-      value := #Array([value]);
-      level += 1
-    };
-    { note("x", ?"x", null) with metadata = ?[("deep", value)] }
-  };
-  let o = Outbox.empty();
-
-  assert addId(o, alice, nested(Outbox.METADATA_DEPTH_LIMIT), 0, HOUR, 1_000_000, 0) != null;
-  assert addId(o, alice, nested(Outbox.METADATA_DEPTH_LIMIT + 1), 0, HOUR, 1_000_000, 0) == null
-};
-
 // Text that is not ASCII counts its UTF-8 bytes toward the ceiling, not its
 // characters: 34 emoji are 136 bytes. The ceiling is the most any of the four
 // costs counted in characters, the 117 of the metadata one, so each would fit
@@ -141,7 +115,7 @@ do {
 
   assert addId(o, alice, { note("x", ?"m", null) with metadata = ?[("e", #Text emoji)] }, 0, HOUR, tiny, 0) == null;
   assert addId(o, alice, note(emoji, ?"t", null), 0, HOUR, tiny, 0) == null;
-  assert addId(o, alice, { note("x", ?"b", null) with body = emoji }, 0, HOUR, tiny, 0) == null;
+  assert addId(o, alice, { note("x", ?"b", null) with body = ?emoji }, 0, HOUR, tiny, 0) == null;
   assert addId(o, alice, { note("x", ?"u", null) with url = ?emoji }, 0, HOUR, tiny, 0) == null;
   assert addId(o, alice, note("x", ?"x", null), 0, HOUR, tiny, 0) != null
 };

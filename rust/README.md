@@ -50,6 +50,7 @@ fn open_notifications() {
                 metrics: MemoryId::new(12),
                 state: MemoryId::new(13),
             },
+            None,
         )
     });
 }
@@ -63,8 +64,8 @@ fn send_message(to: Principal, text: String) {
         to,
         Notification {
             title: "New message".into(),
-            body: text,
-            url: Some(format!("https://chat.example.com/chats/{from}")),
+            body: Some(text),
+            url: Some(format!("/chats/{from}")),
             key: Some(format!("chat-{from}")),
             ..Default::default()
         },
@@ -74,6 +75,26 @@ fn send_message(to: Principal, text: String) {
 
 The `url` opens the conversation and the `key` names it, so the next message
 from `from` replaces that notification instead of stacking another beside it.
+
+`send` never refuses a notification for what is in it. Input that does not fit
+is fixed and the notification goes out: a title is one line of at most 128
+characters, a body at most 1024, a funnel at most 64, longer text is cut with
+"…", and control characters and bidi overrides are removed. A url is best given
+as a path such as `/chats/7`: the library joins it to `notification_origin`
+when a device pulls the content, so the app never needs its own origin. An
+absolute `https://` url is kept, for another frontend of the same derivation
+origin; any other scheme is dropped. `expires_in` is how long the notification
+is worth showing, an hour by default and at most a day. Each field's rules are
+on [`Notification`].
+
+What was fixed, and everything that stops a notification afterwards, is an
+[`ErrorKind`] counted per hour in `metrics().hours`, and the last 50 are in
+`metrics().recent_errors` with the value that caused them. Those hold user data,
+such as the text of a message given as a title, so a method the app writes to
+expose metrics returns what it derives from them, such as the hours and the
+funnels, and not `Metrics` as it is. To hear about each error as it happens,
+pass a function as `init`'s third argument; it is called from the library's own
+timer, never inside `send`.
 
 `metadata` is data for the app's own service worker, delivered with the
 notification's content and never shown by Internet Identity: whatever the
@@ -86,7 +107,7 @@ Two more calls complete the surface:
 
 ```rust
 notifications::dismiss(recipient, &format!("chat-{from}")); // no longer needs attention
-notifications::metrics();                        // the pipeline, hour by hour
+notifications::metrics();                        // the pipeline, hour by hour, and the last errors
 ```
 
 Configuration is four environment variables, two of them optional:

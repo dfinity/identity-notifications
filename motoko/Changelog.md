@@ -81,24 +81,66 @@
 * A pull's origin is compared in Internet Identity's spelling of the configured
   origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
 
+* `send` checks every field and fixes what does not fit rather than refusing
+  the notification: a title is one line of at most 128 characters, a body at
+  most 1024, a url at most 2048, a funnel at most 64, longer text is cut with
+  "…", and control characters and bidi overrides are removed. An empty title
+  goes out blank. These bound what one call can store, so code that passes user
+  input straight through cannot push other notifications out with one large
+  body.
+* A `url` is best given as a path, such as `/chats/7`: the library stores it
+  and puts `notification_origin` in front of it when a device pulls the
+  content, so the app never needs its own origin, and queued notifications
+  follow a switch between frontends of one derivation origin. An absolute url
+  on `notification_origin` is stored as its path, `chats/7` is read as
+  `/chats/7`, and spaces and characters that are not ASCII are
+  percent-encoded. An absolute `https://` url elsewhere is kept; any other
+  scheme, or `//host`, is dropped, so a tap opens the app's root.
+* Breaking change: `Types.Notification.body` is a `?Text`, and so is
+  `Types.Content.body`, `opt text` in the candid, so a worker passes no body rather
+  than an empty one.
+* Breaking change: `Types.Notification.expiresAt`, an instant, is now
+  `expiresIn`, a `Time.Duration` from `mo:core/Time` counted from when the
+  notification is sent.
+  Zero is the default hour, and more than a day is cut to a day.
+* Metadata nested more than 8 deep is dropped on its own, and the rest of the
+  notification is sent; the whole notification was dropped.
+* A notification for the anonymous principal is dropped, and counted.
+* Breaking change: `metrics()` reports errors. `Types.Bucket` has `errors`, how often
+  each `Types.ErrorKind` happened in that hour, and `Types.Metrics` has `recentErrors`, the
+  last 50 as `Types.ErrorSeen`, newest first, an exact repeat updating its entry. They
+  cover input `send` fixed, refusals and failed calls to Internet Identity, the
+  configuration problems `misconfigured` reports, now counted once per attempt,
+  and notifications lost without any channel showing them. `recentErrors`
+  holds user data, so a method an app writes to expose metrics returns what it
+  derives from them, not `Types.Metrics` as it is.
+* Breaking change: the mixin takes a second argument, `onError`, a function
+  called with each error from the library's own timer, never inside `send`. At
+  most 100 reports wait for it. `null` keeps to `metrics()`.
+
 ### Upgrading from 0.3
 
-1. Declare the library's state and pass it to the mixin:
+1. Declare the library's state and pass it to the mixin, with `null` or an
+   error handler:
 
    ```motoko
    import NotificationState "mo:identity-notifications/State";
 
    actor {
      let notificationState : NotificationState.State;
-     include Notifications<system>(notificationState);
+     include Notifications<system>(notificationState, null);
      // ...
    };
    ```
 
-2. Add `metadata = null;` to every notification the app builds.
-3. Handle `#notListedFrontend` in any `switch` over `Types.Misconfigured` that
+2. Add `metadata = null;` to every notification the app builds, make its
+   `body` a `?Text`, replace `expiresAt` with `expiresIn`, and give `url` as a
+   path where it is on the app's own frontend.
+3. Return what the app derives from `notifications.metrics()` in any method
+   that exposes it, rather than `Types.Metrics` with its `recentErrors`.
+4. Handle `#notListedFrontend` in any `switch` over `Types.Misconfigured` that
    names every case.
-4. 0.3 kept its state as stable fields of the app's actor, which an upgrade has
+5. 0.3 kept its state as stable fields of the app's actor, which an upgrade has
    to drop explicitly, and could not be used with an enhanced-migration chain.
    Set one up (`[canisters.<name>.migrations] chain = "<dir>"` in `mops.toml`,
    and the app's own stable fields declared without initializers), with this as

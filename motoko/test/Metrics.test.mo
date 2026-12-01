@@ -68,4 +68,80 @@ do {
   m.forgetFunnel("promo");
   m.recordFunnel("promo", #queued, 1);
   assert m.funnels().size() == 0
+};
+
+func titled(value : Text) : Metrics.Occurrence = {
+  field = ?"title";
+  value = ?value;
+  recipient = null;
+  key = null;
+  detail = "cut"
+};
+
+// An error counts in the hour it happens, and an exact repeat, the same kind
+// with the same value, merges into its entry and becomes the newest.
+do {
+  let m = Metrics.empty();
+  ignore m.recordError(HOUR + 1, #titleTooLong, titled("a"));
+  ignore m.recordError(2 * HOUR, #titleTooLong, titled("b"));
+  let merged = m.recordError(2 * HOUR + 5, #titleTooLong, titled("a"));
+
+  let hours = m.snapshot();
+  assert hours.size() == 2;
+  assert hours[0].errors == [(#titleTooLong, 1)];
+  assert hours[1].errors == [(#titleTooLong, 2)];
+
+  assert m.recentErrors.size() == 2;
+  assert m.recentErrors[0].value == ?"a";
+  assert m.recentErrors[0].firstAt == HOUR + 1;
+  assert m.recentErrors[0].lastAt == 2 * HOUR + 5;
+  assert m.recentErrors[0].count == 2;
+  assert merged.count == 2;
+  assert m.recentErrors[1].value == ?"b"
+};
+
+// The same value under another kind is another entry.
+do {
+  let m = Metrics.empty();
+  ignore m.recordError(0, #titleTooLong, titled("a"));
+  ignore m.recordError(0, #titleCharacters, titled("a"));
+
+  assert m.recentErrors.size() == 2
+};
+
+// The recent errors are the last fifty, newest first, and every one is counted.
+do {
+  let m = Metrics.empty();
+  var i = 0;
+  while (i < 60) {
+    ignore m.recordError(i, #bodyTooLong, titled(i.toText()));
+    i += 1
+  };
+
+  assert m.recentErrors.size() == Metrics.KEEP_ERRORS;
+  assert m.recentErrors[0].value == ?"59";
+  assert m.recentErrors[Metrics.KEEP_ERRORS - 1].value == ?"10";
+  assert m.snapshot()[0].errors == [(#bodyTooLong, 60)]
+};
+
+// An error keeps 256 characters of what it was given.
+do {
+  let m = Metrics.empty();
+  var long = "";
+  var i = 0;
+  while (i < 1_000) {
+    long #= "é";
+    i += 1
+  };
+  let seen = m.recordError(0, #bodyTooLong, { field = null; value = ?long; recipient = null; key = ?long; detail = long });
+
+  switch (seen.value) {
+    case (?value) assert value.size() == 256;
+    case null assert false
+  };
+  switch (seen.key) {
+    case (?key) assert key.size() == 256;
+    case null assert false
+  };
+  assert seen.detail.size() == 256
 }

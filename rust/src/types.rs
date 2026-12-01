@@ -3,6 +3,7 @@
 use candid::{CandidType, Principal};
 use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// How Internet Identity should schedule a notification against the origin's
 /// other traffic. Not a rendering hint: channels without a tray honour it too.
@@ -17,24 +18,43 @@ pub enum Urgency {
 
 /// What the app describes when it sends.
 ///
+/// [`crate::send`] never refuses one for its fields: what does not fit is
+/// fixed, the notification goes out, and what was fixed is counted in
+/// [`crate::metrics`] as an [`ErrorKind`]. Lengths count Unicode scalar values
+/// (`char`s).
+///
 /// ```
 /// use identity_notifications::{Notification, Urgency};
+/// use std::time::Duration;
 ///
 /// let notification = Notification {
 ///     title: "New message".into(),
-///     body: "See you at six".into(),
-///     url: Some("https://chat.example.com/chats/alice".into()),
+///     body: Some("See you at six".into()),
+///     url: Some("/chats/alice".into()),
 ///     key: Some("chat-alice".into()),
 ///     urgency: Some(Urgency::High),
+///     expires_in: Some(Duration::from_secs(15 * 60)),
 ///     ..Default::default()
 /// };
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Notification {
+    /// At most 128 characters, longer is cut with "…". Line breaks and tabs
+    /// become spaces, and other control characters and bidi overrides are
+    /// removed. An empty title goes out blank.
     pub title: String,
-    pub body: String,
-    /// Where acting on it takes them. Must be on the sending origin or one of
-    /// its alternative origins; Internet Identity refuses anything else.
+    /// At most 1024 characters, longer is cut with "…". Line breaks are kept;
+    /// other control characters and bidi overrides are removed.
+    pub body: Option<String>,
+    /// Where acting on it takes them: a path on this frontend, such as
+    /// `/chats/7`, which a device gets with `notification_origin` in front of
+    /// it, or an absolute `https://` url, such as one on another frontend of
+    /// the same derivation origin, which Internet Identity checks when the
+    /// notification is tapped. An absolute url on `notification_origin` is
+    /// kept as its path, and `chats/7` is read as `/chats/7`. Spaces and
+    /// characters that are not ASCII are percent-encoded. Any other scheme,
+    /// `//host`, or a url past 2048 characters is dropped, so a tap opens the
+    /// app's root.
     pub url: Option<String>,
     /// What this notification is about. Sending again with the same key
     /// updates that notification rather than adding another, and it is what
@@ -42,21 +62,23 @@ pub struct Notification {
     pub key: Option<String>,
     /// `None` is [`Urgency::Normal`].
     pub urgency: Option<Urgency>,
-    /// How long this notification is worth showing. `None` is Internet
-    /// Identity's default retention of an hour, and a deadline past the day it
-    /// keeps one for is cut to that. Nanoseconds since the epoch.
-    pub expires_at: Option<u64>,
+    /// How long this notification is worth showing, from when it is sent.
+    /// `None`, or zero, is Internet Identity's default retention of an hour,
+    /// and more than the day it keeps one for is cut to a day.
+    pub expires_in: Option<Duration>,
     /// Which funnel to count this notification in, on top of the hour it was
-    /// sent in. One campaign, one kind of notification — whatever the app wants
+    /// sent in. One campaign, one kind of notification: whatever the app wants
     /// to read a conversion rate for. A funnel costs a row until it is
     /// forgotten, so a label per notification is an unbounded set of
-    /// one-notification funnels.
+    /// one-notification funnels. At most 64 characters, longer is cut, and
+    /// control characters are removed; an empty name is no funnel.
     pub funnel: Option<String>,
     /// Data for the app's own service worker, delivered with the content to the
     /// recipient's devices and never shown by Internet Identity: whatever the
     /// worker needs to render the notification its own way. An ICRC-3 map from
     /// text to [`Value`]; everything in it counts toward the capacity ceiling, each
-    /// value and each map entry 8 bytes on top of what it holds.
+    /// value and each map entry 8 bytes on top of what it holds. Metadata
+    /// nested more than 8 deep is dropped, and the rest is sent.
     pub metadata: Option<Vec<(String, Value)>>,
 }
 
@@ -83,8 +105,12 @@ pub enum Value {
 pub struct Content {
     #[n(0)]
     pub title: String,
+    /// `None` where the app sent none, so a worker passes no body rather than
+    /// an empty one.
     #[n(1)]
-    pub body: String,
+    pub body: Option<String>,
+    /// Absolute: a path the app sent has `notification_origin` in front of it,
+    /// as it is configured when the content is pulled.
     #[n(2)]
     pub url: Option<String>,
     /// The [`Notification::metadata`] the app sent, for its own service
@@ -102,8 +128,8 @@ pub struct Content {
 /// stages read as one funnel: of `queued`, how many Internet Identity took, of
 /// those how many a channel showed, and of those how many were acted on.
 ///
-/// `deferred` is not a stage — Internet Identity asking to be tried later
-/// delays a notification rather than losing it — and a notification still on
+/// `deferred` is not a stage (Internet Identity asking to be tried later
+/// delays a notification rather than losing it), and a notification still on
 /// its way is in none of the later counts yet, so gaps in a window that has not
 /// settled are not yet losses.
 #[derive(
@@ -142,6 +168,142 @@ pub struct Bucket {
     pub start: u64,
     #[n(1)]
     pub counts: Counts,
+    /// How often each kind of error happened in this hour, the hour it
+    /// happened rather than the one its notification was sent in. Only the
+    /// kinds seen that hour.
+    #[n(2)]
+    pub errors: Vec<(ErrorKind, u64)>,
+}
+
+/// Something that stopped or changed a notification: input [`crate::send`]
+/// fixed or could not use, a refusal or failure from Internet Identity, a
+/// configuration that keeps notifications in the outbox, or a notification
+/// lost without any channel showing it. Internet Identity asking for a later
+/// retry is no error; it is [`Counts::deferred`].
+#[derive(CandidType, Serialize, Deserialize, Encode, Decode, Clone, Copy, Debug, PartialEq, Eq)]
+#[cbor(index_only)]
+pub enum ErrorKind {
+    /// The title was empty after trimming, and went out blank.
+    #[n(0)]
+    TitleEmpty,
+    /// The title was longer than 128 characters, and was cut.
+    #[n(1)]
+    TitleTooLong,
+    /// The title held line breaks, tabs, other control characters or bidi
+    /// overrides.
+    #[n(2)]
+    TitleCharacters,
+    /// The body was longer than 1024 characters, and was cut.
+    #[n(3)]
+    BodyTooLong,
+    /// The body held control characters other than line breaks, or bidi
+    /// overrides.
+    #[n(4)]
+    BodyCharacters,
+    /// The url was no path or `https://` url, or held whitespace or control
+    /// characters. It was fixed, or dropped where it could not be.
+    #[n(5)]
+    UrlInvalid,
+    /// The url was longer than 2048 characters, and was dropped.
+    #[n(6)]
+    UrlTooLong,
+    /// `expires_in` was zero, and the default hour was used.
+    #[n(7)]
+    ExpiryZero,
+    /// `expires_in` was more than a day, and was cut to a day.
+    #[n(8)]
+    ExpiryTooFar,
+    /// The funnel was empty, longer than 64 characters, or held control
+    /// characters.
+    #[n(9)]
+    FunnelInvalid,
+    /// The metadata nested more than 8 deep, and was dropped.
+    #[n(10)]
+    MetadataTooDeep,
+    /// The notification did not fit the capacity even after eviction, and was
+    /// dropped.
+    #[n(11)]
+    OverCapacity,
+    /// The recipient was the anonymous principal, and the notification was
+    /// dropped.
+    #[n(12)]
+    AnonymousRecipient,
+    /// Internet Identity knows no such recipient for this application. Tried
+    /// once more later, then dropped.
+    #[n(13)]
+    NoSuchRecipient,
+    /// The recipient has no channel to deliver to. Tried once more later,
+    /// then dropped.
+    #[n(14)]
+    NoChannel,
+    /// The call to Internet Identity failed; the detail has the reject code
+    /// and message. The batch is tried again.
+    #[n(15)]
+    CallFailed,
+    /// Internet Identity answered with an internal error; the detail has its
+    /// message. The batch is tried again.
+    #[n(16)]
+    InternalCanisterError,
+    /// The batch was larger than Internet Identity takes; the detail has its
+    /// limit. Sent again in smaller batches.
+    #[n(17)]
+    BatchTooLarge,
+    /// `notification_origin` is unset or empty.
+    #[n(18)]
+    OriginUnset,
+    /// `notification_sender` is unset or not a principal.
+    #[n(19)]
+    SenderUnset,
+    /// The application does not publish this canister as one of its senders.
+    #[n(20)]
+    NotAuthorizedSender,
+    /// The application at `notification_derivation_origin` does not list
+    /// `notification_origin` among its alternative origins.
+    #[n(21)]
+    NotListedFrontend,
+    /// Its window closed before Internet Identity took it.
+    #[n(22)]
+    ExpiredUnsent,
+    /// Internet Identity took it, and its window closed without any channel
+    /// showing it.
+    #[n(23)]
+    ExpiredUnseen,
+    /// Evicted to make room for a newer notification before any channel
+    /// showed it.
+    #[n(24)]
+    Evicted,
+}
+
+/// One kind of error as it was last seen, and how often. Repeats of the same
+/// kind with the same value are one entry.
+///
+/// It holds user data: the value an app passed, such as the text of a chat
+/// message given as a title, and who the notification was for.
+#[derive(CandidType, Serialize, Deserialize, Encode, Decode, Clone, Debug, PartialEq, Eq)]
+pub struct ErrorSeen {
+    #[n(0)]
+    pub kind: ErrorKind,
+    /// The field of the [`Notification`] it is about, such as `"title"`.
+    #[n(1)]
+    pub field: Option<String>,
+    /// The value the app gave, cut to 256 characters.
+    #[n(2)]
+    pub value: Option<String>,
+    #[cbor(n(3), with = "crate::internal::codec::principal_option")]
+    pub recipient: Option<Principal>,
+    /// The key the app gave, cut to 256 characters.
+    #[n(4)]
+    pub key: Option<String>,
+    /// What happened, such as "412 characters, cut to 128", or Internet
+    /// Identity's message.
+    #[n(5)]
+    pub detail: String,
+    #[n(6)]
+    pub first_at: u64,
+    #[n(7)]
+    pub last_at: u64,
+    #[n(8)]
+    pub count: u64,
 }
 
 /// What became of the notifications an app labelled with one funnel name.
@@ -182,7 +344,10 @@ pub struct Metrics {
     pub funnels: Vec<Funnel>,
     /// Notifications waiting for Internet Identity to accept them.
     pub backlog: u64,
+    /// What keeps notifications in the outbox now, and since when.
     pub misconfigured: Option<MisconfiguredSince>,
+    /// The last 50 errors, newest first. Holds user data: see [`ErrorSeen`].
+    pub recent_errors: Vec<ErrorSeen>,
 }
 
 /// Internet Identity scopes notification ids to `(origin, recipient)`.
