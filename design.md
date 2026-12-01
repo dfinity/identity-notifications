@@ -145,7 +145,7 @@ What each side keeps:
   after it expires, or when the outbox needs the room (the least urgent and
   soonest to expire first, accepted ones last). A send under a `key` replaces the
   earlier one with that key. `dismiss` takes a notification back. The ones
-  still queued are not sent, and a device woken for one already sent finds it
+  never sent are deleted, and a device woken for one already sent finds it
   marked `dismissed` and leaves it alone, whichever worker fetched it.
 - **Internet Identity** keeps only which notification to deliver to which
   identity, never its text.
