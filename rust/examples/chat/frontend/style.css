@@ -2110,10 +2110,9 @@ time {
   margin-top: 2px;
 }
 
-.notify-link {
+.notify-setup {
+  width: 100%;
   margin-top: var(--space-3);
-  font-size: var(--text-sm);
-  color: var(--accent-text);
 }
 
 .switch {

@@ -146,7 +146,7 @@ const offerDismissBtn = element<HTMLButtonElement>("offer-dismiss");
 const notifyEl = element<HTMLElement>("notify");
 const notifyHintEl = element<HTMLParagraphElement>("notify-hint");
 const notifyToggle = element<HTMLButtonElement>("notify-toggle");
-const sameDeviceBtn = element<HTMLButtonElement>("same-device");
+const notifySetupBtn = element<HTMLButtonElement>("notify-setup");
 const installBtn = element<HTMLButtonElement>("install");
 const installHelpEl = element<HTMLDivElement>("install-help");
 const installStepsEl = element<HTMLOListElement>("install-steps");
@@ -1983,32 +1983,26 @@ const showStats = (shown: boolean) => {
 // ===== Notifications on this device =====
 
 /**
- * Where this device stands, as the notifications toggles show it:
- * - `off`: the user has not let this app notify them.
- * - `account-on`: they have, and this browser cannot hold a subscription of
- *   this app's own, so Internet Identity delivers here.
- * - `device-off`: they have, and this browser could hold one but does not,
- *   so Internet Identity delivers here.
- * - `silenced`: they have, and turned notifications off on this device.
- * - `on`: they have, and this browser holds this app's own subscription.
+ * What the notification settings show:
+ * - `setup`: a button, one step per click, until this device gets the app's
+ *   own notifications: consent, then subscribing, then, in an app installed
+ *   from Safari that ICP Alerts may also notify, linking the two.
+ * - `switch`: set up; on or off for this app on this device.
+ * - `account`: no Web Push here, so Internet Identity delivers; on or off for
+ *   the whole account.
  * - `blocked`: the browser refuses this site notifications.
- * - `unavailable`: no Web Push here, or an Internet Identity that does not
- *   notify, or nobody signed in.
+ * - `unavailable`: an Internet Identity that does not notify, or nobody signed in.
  */
-type DeviceState =
-  | "off"
-  | "account-on"
-  | "device-off"
-  | "silenced"
-  | "on"
-  | "blocked"
-  | "unavailable";
+type NotifyView =
+  | { show: "setup"; step: "consent" | "subscribe" | "link" }
+  | { show: "switch"; on: boolean }
+  | { show: "account"; on: boolean }
+  | { show: "blocked" }
+  | { show: "unavailable" };
 
-let device: DeviceState = "unavailable";
-/** A toggle or banner click in flight. */
+let notify: NotifyView = { show: "unavailable" };
+/** A setup, switch or banner click in flight. */
 let switching = false;
-/** Whether Internet Identity's own delivery reaches this device as well. */
-let sameDevice: SameDeviceLinkStatus = "no-other-path";
 
 const OFFER_DISMISSED = "notification-offer-dismissed";
 
@@ -2023,39 +2017,47 @@ const offerDismissed = (): boolean => {
 const canUseOwnServiceWorker =
   "serviceWorker" in navigator && "PushManager" in window;
 
-const readDevice = async (): Promise<DeviceState> => {
-  if (!client.isAuthenticated()) return "unavailable";
+/**
+ * An app installed from Safari (iOS Home Screen, macOS Dock): Internet
+ * Identity's own delivery shows its notifications in Safari or ICP Alerts,
+ * which open the site rather than the app, until it subscribes itself.
+ */
+const isSafariInstalledApp =
+  (navigator as Navigator & { standalone?: boolean }).standalone === true;
+
+const readNotify = async (): Promise<NotifyView> => {
+  if (!client.isAuthenticated()) return { show: "unavailable" };
   const { granted } = await client.getNotificationConsentStatus();
-  if (!granted) return "off";
-  if (!canUseOwnServiceWorker) return "account-on";
-  if (Notification.permission === "denied") return "blocked";
+  if (!canUseOwnServiceWorker) return { show: "account", on: granted };
+  if (!granted) return { show: "setup", step: "consent" };
+  if (Notification.permission === "denied") return { show: "blocked" };
   const status = await client.getDeviceNotificationStatus();
-  switch (status) {
-    case "subscribed":
-      return Notification.permission === "granted" ? "on" : "device-off";
-    case "disabled":
-      return "silenced";
-    case "not-subscribed":
-      return "device-off";
+  if (status === "not-subscribed") return { show: "setup", step: "subscribe" };
+  if (
+    status === "subscribed" &&
+    isSafariInstalledApp &&
+    (await client.getSameDeviceLinkStatus()) === "other-path-may-deliver"
+  ) {
+    return { show: "setup", step: "link" };
   }
+  return { show: "switch", on: status === "subscribed" };
 };
 
-/** Reads where this device stands, and redraws the toggle and the banner. */
+/** Reads what the settings show, and redraws them and the banner. */
 const refreshDevice = async () => {
   try {
-    device = await readDevice();
-    // Permission is already given, so there is nothing to ask: this device
-    // delivers through the app's own service worker.
-    if (device === "device-off" && Notification.permission === "granted") {
+    notify = await readNotify();
+    // Permission is already given, so subscribing asks nothing: no click needed.
+    if (
+      notify.show === "setup" &&
+      notify.step === "subscribe" &&
+      Notification.permission === "granted"
+    ) {
       await client.subscribeToNotifications();
-      device = await readDevice();
+      notify = await readNotify();
     }
-    sameDevice =
-      device === "on"
-        ? await client.getSameDeviceLinkStatus()
-        : "no-other-path";
   } catch (error) {
-    device = "unavailable";
+    notify = { show: "unavailable" };
     if (!(error instanceof NotificationsUnsupportedError)) {
       showStatus(describe(error));
     }
@@ -2063,65 +2065,68 @@ const refreshDevice = async () => {
   render();
 };
 
-/**
- * An app installed from Safari (iOS Home Screen, macOS Dock) receives nothing
- * until its own service worker subscribes. Everywhere else, Internet
- * Identity's own delivery reaches the browser already, and subscribing only
- * makes the notifications the app's own.
- */
-const isSafariInstalledApp =
-  (navigator as Navigator & { standalone?: boolean }).standalone === true;
-
-/**
- * What the one notifications switch says. With this app's own subscription
- * here it switches this device; without, it switches the whole account.
- */
-const NOTIFY_HINTS: Record<DeviceState, string> = {
-  off: "Off",
-  "account-on": "On all your devices",
-  "device-off": "On all your devices",
-  silenced: "Off on this device",
-  on: "On this device",
-  blocked: "Blocked by your browser",
-  unavailable: "",
+const SETUP_LABELS: Record<"consent" | "subscribe" | "link", string> = {
+  consent: isSafariInstalledApp
+    ? "Get notifications in this app"
+    : "Get richer notifications",
+  subscribe: isSafariInstalledApp
+    ? "Get notifications in this app"
+    : "Get richer notifications",
+  link: "Only receive notifications in this app",
 };
 
-/** Whether notifications reach this device. */
-const isNotifyOn = (state: DeviceState): boolean =>
-  state === "on" || state === "account-on" || state === "device-off";
+const hintOf = (view: NotifyView): string => {
+  switch (view.show) {
+    case "setup":
+      return view.step === "link" ? "ICP Alerts shows them too" : "";
+    case "switch":
+      return view.on ? "On this device" : "Off on this device";
+    case "account":
+      return view.on ? "On all your devices" : "Off";
+    case "blocked":
+      return "Blocked by your browser";
+    case "unavailable":
+      return "";
+  }
+};
+
+const isNotifyOn = (view: NotifyView): boolean =>
+  (view.show === "switch" || view.show === "account") && view.on;
 
 const renderNotifications = () => {
   // Signing out leaves the last reading behind; it no longer applies.
-  const shown = client.isAuthenticated() ? device : "unavailable";
-  notifyEl.hidden = shown === "unavailable";
-  railNotifyBtn.hidden = shown === "unavailable";
+  const shown: NotifyView = client.isAuthenticated()
+    ? notify
+    : { show: "unavailable" };
+  notifyEl.hidden = shown.show === "unavailable";
+  railNotifyBtn.hidden = shown.show === "unavailable";
   railNotifyBtn.classList.toggle("off", !isNotifyOn(shown));
-  notifyToggle.setAttribute("aria-checked", String(isNotifyOn(shown)));
-  notifyToggle.disabled = switching || shown === "blocked";
-  notifyHintEl.textContent = NOTIFY_HINTS[shown];
-  const linkable = shown === "on" && sameDevice === "other-path-may-deliver";
-  sameDeviceBtn.hidden = !linkable;
-  sameDeviceBtn.disabled = switching;
 
-  // The banner offers one thing at a time: this device first, then keeping
-  // its notifications to this app.
-  const offerDevice =
-    shown === "device-off" &&
-    Notification.permission === "default" &&
-    !offerDismissed();
-  offerEl.hidden = !(offerDevice || linkable);
-  offerEl.dataset.offer = offerDevice ? "device" : "same-device";
-  offerTextEl.textContent = offerDevice
-    ? isSafariInstalledApp
-      ? "Get notifications on this device"
-      : "Get richer notifications, like quick replies"
-    : "Only receive notifications in this app";
-  offerBtn.textContent = offerDevice ? "Turn on" : "Only here";
+  const isSwitch =
+    shown.show === "switch" ||
+    shown.show === "account" ||
+    shown.show === "blocked";
+  notifyToggle.hidden = !isSwitch;
+  notifyToggle.setAttribute("aria-checked", String(isNotifyOn(shown)));
+  notifyToggle.disabled = switching || shown.show === "blocked";
+  notifyHintEl.textContent = hintOf(shown);
+
+  notifySetupBtn.hidden = shown.show !== "setup";
+  notifySetupBtn.disabled = switching;
+  if (shown.show === "setup")
+    notifySetupBtn.textContent = SETUP_LABELS[shown.step];
+
+  // The banner is the setup button, until dismissed; the settings keep it.
+  const offered = shown.show === "setup" && !offerDismissed();
+  offerEl.hidden = !offered;
+  if (shown.show === "setup") {
+    offerTextEl.textContent = SETUP_LABELS[shown.step];
+    offerBtn.textContent = shown.step === "link" ? "Only here" : "Turn on";
+  }
   offerBtn.disabled = switching;
-  offerDismissBtn.hidden = !offerDevice;
 };
 
-/** Runs a click's calls, then reads where the device stands again. */
+/** Runs a click's calls, then reads what the settings show again. */
 const switchDevice = (run: () => Promise<unknown>) => {
   switching = true;
   render();
@@ -2133,55 +2138,50 @@ const switchDevice = (run: () => Promise<unknown>) => {
     });
 };
 
-// Each handler reaches Internet Identity or the permission prompt before it
-// awaits anything, so the click still counts as the user's.
-notifyToggle.addEventListener("click", () => {
-  const from = device;
-  if (from === "off") recentre();
+// Each handler reaches Internet Identity, the permission prompt or Safari
+// before it awaits anything, so the click still counts as the user's.
+const setUp = () => {
+  if (notify.show !== "setup") return;
+  const { step } = notify;
+  if (step === "consent") recentre();
   switchDevice(async () => {
-    switch (from) {
-      case "on":
-        // This device's own subscription: silence just this device.
-        await client.unsubscribeFromNotifications();
+    switch (step) {
+      case "consent":
+        await client.requestNotificationConsent();
         return;
-      case "silenced":
+      case "subscribe":
         await client.subscribeToNotifications();
         return;
-      case "account-on":
-      case "device-off":
-        // No subscription of its own here: the switch is the account's.
-        await client.revokeNotificationConsent();
+      case "link":
+        await client.requestSameDeviceLink();
         return;
-      case "off": {
-        const { granted } = await client.requestNotificationConsent();
-        if (
-          granted &&
-          canUseOwnServiceWorker &&
-          Notification.permission === "granted"
-        ) {
-          await client.subscribeToNotifications();
-        }
+    }
+  });
+};
+
+notifySetupBtn.addEventListener("click", setUp);
+offerBtn.addEventListener("click", setUp);
+
+notifyToggle.addEventListener("click", () => {
+  const from = notify;
+  if (from.show === "account" && !from.on) recentre();
+  switchDevice(async () => {
+    switch (from.show) {
+      case "switch":
+        // This app on this device only.
+        if (from.on) await client.unsubscribeFromNotifications();
+        else await client.subscribeToNotifications();
         return;
-      }
+      case "account":
+        if (from.on) await client.revokeNotificationConsent();
+        else await client.requestNotificationConsent();
+        return;
+      case "setup":
       case "blocked":
       case "unavailable":
         return;
     }
   });
-});
-
-const linkSameDevice = () => switchDevice(() => client.requestSameDeviceLink());
-
-sameDeviceBtn.addEventListener("click", linkSameDevice);
-
-offerBtn.addEventListener("click", () => {
-  if (offerEl.dataset.offer === "device") {
-    switchDevice(async () => {
-      await client.subscribeToNotifications();
-    });
-  } else {
-    linkSameDevice();
-  }
 });
 
 offerDismissBtn.addEventListener("click", () => {

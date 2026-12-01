@@ -74,11 +74,12 @@ by path.
   Clicking a notification shows its channel in an open tab of the app, in
   place and without a reload, so nothing typed there is lost, or opens one
   where none is. After
-  sign-in, a banner offers "Get notifications on this device", and the
-  notifications switch acts on all the user's devices; one device is silenced
-  in its own system settings. In an app installed from Safari, both offer
-  "Only receive notifications in this app" where Internet Identity's own
-  delivery would show each notification twice.
+  sign-in, the notification settings, and a banner until it is dismissed,
+  show a setup button: consent, then this device's subscription, then in an
+  app installed from Safari that ICP Alerts also notifies, the link that
+  keeps them to this app. Once set up, a switch turns them on or off for this
+  app on this device. Where the browser has no Web Push, the switch is the
+  account's consent instead.
 - **Installable.** `frontend/public/manifest.webmanifest` and the icons beside
   it let users install the app, from the canister's own origin. The installed
   app uses the app's colours behind the system bars and on its launch screen
