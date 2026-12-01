@@ -40,6 +40,8 @@
      so both run on into it. The channels share the conversation's
      background, so the window reads as a frame around one content area. */
   --channels-bg: var(--bg);
+  /* Between the channels and the conversation: barely there. */
+  --divider: #eef0f3;
   --raised: #fff;
   /* A field with focus: lifted a little, not outlined. */
   --raised-focus: #fff;
@@ -102,6 +104,7 @@
     --hover: rgb(255 255 255 / 0.06);
     --pressed: rgb(255 255 255 / 0.1);
     --border: #2a2f37;
+    --divider: #1a1d23;
     --text: #e8eaee;
     --muted: #a7adb8;
     --subtle: #959ba6;
@@ -1280,7 +1283,7 @@ time {
   flex-direction: column;
   min-height: 0;
   background: var(--channels-bg);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--divider);
 }
 
 .panel-head {
