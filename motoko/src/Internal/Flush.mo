@@ -72,7 +72,7 @@ module {
             };
             case (?#Deferred { retry_after }) {
               count(pipeline, entry, #deferred);
-              outbox.defer(entry, retry_after.toNat())
+              countSome(pipeline, entry, outbox.defer(entry, retry_after.toNat()))
             };
             case (?_) {
               // No such recipient, or no channel: the user fixes both, and has
@@ -99,7 +99,7 @@ module {
       // configuration changes: later, without spending the second attempt.
       case (#notAuthorized or #frontendNotListed) {
         for (entry in batch.values()) {
-          outbox.defer(entry, now + MISCONFIGURED_RETRY)
+          countSome(pipeline, entry, outbox.defer(entry, now + MISCONFIGURED_RETRY))
         }
       }
     }

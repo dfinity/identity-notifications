@@ -182,7 +182,7 @@ do {
   ignore o.add(alice, note("x", ?"k", null), 0, 10 * HOUR, 1_000_000, 0);
 
   let batch = o.take(10);
-  o.defer(batch[0], 2 * HOUR);
+  ignore o.defer(batch[0], 2 * HOUR);
 
   o.promote(HOUR);
   assert o.take(10).size() == 0;
@@ -246,7 +246,7 @@ do {
   ignore o.add(alice, note("x", ?"k", null), 0, 30 * HOUR, 1_000_000, 0);
 
   let first = o.take(10);
-  o.defer(first[0], 2 * HOUR);
+  ignore o.defer(first[0], 2 * HOUR);
   o.promote(2 * HOUR);
 
   let deferred = o.take(10);
@@ -476,16 +476,16 @@ do {
 // window it asks for rather than being stuck with the first send's.
 do {
   let o = Outbox.empty();
-  let id = o.add(alice, note("one", ?"k", null), 0, MINUTE, 1_000_000, 0);
+  let id = o.add(alice, note("one", ?"k", null), 0, 2 * MINUTE, 1_000_000, 0);
   let batch = o.take(1);
-  o.defer(batch[0], 2 * MINUTE);
+  assert o.defer(batch[0], MINUTE) == null;
 
-  ignore o.add(alice, note("two", ?"k", null), 0, 5 * MINUTE, 1_000_000, MINUTE);
-  // Due by the expiry of the window it was deferred in.
+  ignore o.add(alice, note("two", ?"k", null), 0, 5 * MINUTE, 1_000_000, MINUTE / 2);
+  // Due at the retry time.
   assert o.nextDue() == ?MINUTE;
 
-  o.promote(2 * MINUTE);
-  let (live, expired) = o.sendable(o.take(1), 2 * MINUTE);
+  o.promote(3 * MINUTE);
+  let (live, expired) = o.sendable(o.take(1), 3 * MINUTE);
   assert expired.size() == 0;
   assert live.size() == 1;
   switch (o.contentOf(switch id { case (?id) id; case null (0 : Nat64) })) {
@@ -520,7 +520,7 @@ do {
   assert o.nextDue() == ?0;
 
   let batch = o.take(1);
-  o.defer(batch[0], 3 * MINUTE);
+  ignore o.defer(batch[0], 3 * MINUTE);
   assert o.nextDue() == ?(3 * MINUTE)
 };
 
@@ -561,7 +561,7 @@ do {
   func add(key : Text, urgency : { #veryLow; #low; #normal; #high }, expiresAt : Int) : Nat64 = id(o.add(alice, note("x", ?key, ?urgency), 0, expiresAt, room, 0));
 
   let parked = add("parked", #veryLow, 2 * HOUR);
-  o.defer(o.take(10)[0], HOUR / 60);
+  ignore o.defer(o.take(10)[0], HOUR / 60);
   let soonest = add("soonest", #veryLow, HOUR);
   let latest = add("latest", #veryLow, 3 * HOUR);
   let normal = add("normal", #normal, HOUR);
@@ -580,14 +580,26 @@ do {
   assert o.backlog() == 4
 };
 
-// A deferral past the expiry is due at the expiry.
+// A deferral to or past the expiry drops it now.
+do {
+  let o = Outbox.empty();
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
+
+  assert o.defer(o.take(1)[0], HOUR) == ?#dropped;
+
+  assert not o.holds(x);
+  assert o.backlog() == 0;
+  assert o.nextDue() == null
+};
+
+// A deferral inside the window waits for the retry time.
 do {
   let o = Outbox.empty();
   ignore o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0);
 
-  o.defer(o.take(1)[0], 2 * HOUR);
+  assert o.defer(o.take(1)[0], HOUR - 1) == null;
 
-  assert o.nextDue() == ?HOUR
+  assert o.nextDue() == ?(HOUR - 1)
 };
 
 // A receipt during the second attempt settles it as accepted rather than

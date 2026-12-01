@@ -569,7 +569,8 @@ impl Store {
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
-    /// No attempt is left. A receipt or an open is evidence a channel showed
+    /// No attempt is left, or none could be made before the notification
+    /// expires. A receipt or an open is evidence a channel showed
     /// it, so Internet Identity took one of its attempts and the reply was
     /// lost: it is settled, and counted, as accepted, and its content stays
     /// until it expires. Without either, it is dropped, and counted as dropped.
@@ -586,14 +587,23 @@ impl Store {
 
     /// Internet Identity asked for this one later, or the application's
     /// configuration refused its batch. Not a refusal of the notification, so
-    /// it does not spend the second attempt.
-    /// The attempt is due by the notification's expiry at the latest, so an
-    /// entry that expires first is cleaned up then rather than at the retry.
+    /// it does not spend the second attempt, and it waits until the retry
+    /// time. A retry at or past its expiry could not be made, so it is given
+    /// up on now. One the app dismissed is not tried again: its content waits
+    /// until it expires.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
         }
-        entry.due_at = retry_after.min(entry.expires_at);
+        if self.is_dismissed(entry.id) {
+            self.hold(entry);
+            return;
+        }
+        if retry_after >= entry.expires_at {
+            self.give_up(entry);
+            return;
+        }
+        entry.due_at = retry_after;
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
@@ -1611,14 +1621,31 @@ mod tests {
     }
 
     #[test]
-    fn a_deferral_past_the_expiry_is_due_at_the_expiry() {
+    fn a_deferral_to_or_past_the_expiry_drops_it_now() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let entry = store.take(1).pop().unwrap();
+
+        store.defer(entry, HOUR);
+
+        assert!(!store.holds(id));
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(dropped(&store), 1);
+        assert_eq!(store.next_due(), None, "nothing to wake for");
+    }
+
+    #[test]
+    fn a_deferral_inside_the_window_waits_for_the_retry_time() {
         let mut store = store();
         store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
         let entry = store.take(1).pop().unwrap();
 
-        store.defer(entry, HOUR + MINUTE);
+        store.defer(entry, HOUR - 1);
 
-        assert_eq!(store.next_due(), Some(HOUR));
+        assert_eq!(store.next_due(), Some(HOUR - 1));
+        assert_eq!(dropped(&store), 0);
     }
 
     #[test]
@@ -2057,27 +2084,23 @@ mod tests {
     fn a_deferred_entry_takes_the_window_of_the_send_that_finds_it() {
         let mut store = store();
         let id = store
-            .add(alice(), note("one", Some("k"), None), MINUTE, ROOMY, 0)
+            .add(alice(), note("one", Some("k"), None), 2 * MINUTE, ROOMY, 0)
             .unwrap();
         let entry = store.take(1).pop().unwrap();
-        store.defer(entry, 2 * MINUTE);
+        store.defer(entry, MINUTE);
 
         store.add(
             alice(),
             note("two", Some("k"), None),
             5 * MINUTE,
             ROOMY,
-            MINUTE,
+            MINUTE / 2,
         );
 
-        assert_eq!(
-            store.next_due(),
-            Some(MINUTE),
-            "due by the expiry of the window it was deferred in"
-        );
-        store.promote(2 * MINUTE);
+        assert_eq!(store.next_due(), Some(MINUTE), "at the retry time");
+        store.promote(3 * MINUTE);
         let batch = store.take(1);
-        let (live, expired) = store.sendable(batch, 2 * MINUTE);
+        let (live, expired) = store.sendable(batch, 3 * MINUTE);
         assert_eq!(
             expired, 0,
             "the second send is not stuck with the first window"

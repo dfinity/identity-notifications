@@ -50,8 +50,9 @@
   along with those waiting to be sent: the lowest urgency first, and within it
   the soonest to expire. A backlog parked by a refused configuration no longer
   keeps an urgent notification out.
-* A notification deferred past its expiry is cleaned up when it expires,
-  rather than at the retry.
+* A notification Internet Identity asks to retry at or past its expiry is
+  dropped at once, and counted as dropped, rather than parked for a retry it
+  could not make.
 * A notification a channel reports showing or opening during its second
   attempt is settled, and counted, as accepted when that attempt fails, so its
   content stays until it expires for the devices still to pull it, and it is

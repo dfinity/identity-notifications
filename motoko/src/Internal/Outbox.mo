@@ -219,7 +219,8 @@ module {
     null
   };
 
-  /// No attempt is left. A receipt or an open is evidence a channel showed it,
+  /// No attempt is left, or none could be made before the notification
+  /// expires. A receipt or an open is evidence a channel showed it,
   /// so Internet Identity took one of its attempts and the reply was lost: it
   /// is settled as accepted, and its content stays until it expires. Without
   /// either, it is dropped. Returns which, for the caller to count.
@@ -234,12 +235,19 @@ module {
 
   /// Internet Identity asked for this one later, or the application's
   /// configuration refused its batch. Not a refusal of the notification, so it
-  /// does not spend the second attempt. The attempt is due by the
-  /// notification's expiry at the latest, so an entry that expires first is
-  /// cleaned up then rather than at the retry.
-  public func defer(self : State, entry : Entry, retryAfter : Time.Time) {
-    if (not isOutWithBatch(self, entry.id)) return;
-    place(self, entry, #parked, Int.min(retryAfter, entry.expiresAt))
+  /// does not spend the second attempt, and it waits until the retry time. A
+  /// retry at or past its expiry could not be made, so it is given up on now,
+  /// and what that comes to is the caller's to count. One the app dismissed is
+  /// not tried again: its content waits until it expires.
+  public func defer(self : State, entry : Entry, retryAfter : Time.Time) : ?Metrics.Event {
+    if (not isOutWithBatch(self, entry.id)) return null;
+    if (isDismissed(self, entry.id)) {
+      hold(self, entry);
+      return null
+    };
+    if (retryAfter >= entry.expiresAt) return ?giveUp(self, entry);
+    place(self, entry, #parked, retryAfter);
+    null
   };
 
   /// Nothing was enqueued; the entry goes back unchanged.
