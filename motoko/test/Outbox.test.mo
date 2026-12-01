@@ -42,7 +42,7 @@ do {
   let second = o.add(alice, note("two", ?"k", null), 0, HOUR, 1_000_000, 0);
 
   assert first == second;
-  switch (o.contentOf(switch first { case (?id) id; case null (0 : Nat64) })) {
+  switch (o.contentOf(switch first { case (?id) id; case null (0 : Nat64) }, 0)) {
     case (?content) assert content.title == "two";
     case null assert false
   }
@@ -62,7 +62,7 @@ do {
   let o = Outbox.empty();
   let added = o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, 0, HOUR, 1_000_000, 0);
 
-  switch (o.contentOf(id(added))) {
+  switch (o.contentOf(id(added), 0)) {
     case (?content) assert content.metadata == ?everyKindOfValue;
     case null assert false
   }
@@ -172,7 +172,7 @@ do {
   assert second.size() == 1;
   assert second[0].dueAt < second[0].expiresAt;
   assert o.park(second[0], 7 * HOUR) == ?#dropped;
-  switch (o.contentOf(id)) { case null {}; case (?_) assert false };
+  switch (o.contentOf(id, 0)) { case null {}; case (?_) assert false };
   assert o.backlog() == 0
 };
 
@@ -302,7 +302,7 @@ do {
 
 let MINUTE = 60_000_000_000;
 
-func dismissed(o : Outbox.State, id : Nat64) : Bool = switch (o.contentOf(id)) {
+func dismissed(o : Outbox.State, id : Nat64) : Bool = switch (o.contentOf(id, 0)) {
   case (?content) content.dismissed;
   case null false
 };
@@ -403,7 +403,7 @@ do {
   assert batch.size() == 1;
   assert batch[0].expiresAt == 2 * HOUR;
   assert batch[0].queuedHour == 0;
-  switch (o.contentOf(x)) {
+  switch (o.contentOf(x, 0)) {
     case (?content) assert content.title == "y";
     case null assert false
   }
@@ -430,7 +430,7 @@ do {
   let o = Outbox.empty();
   let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
   let earlier = o.take(10);
-  assert o.markReceived(x);
+  assert o.markReceived(x, 0);
 
   ignore o.add(alice, note("y", ?"k", null), 0, 2 * HOUR, 1_000_000, HOUR / 2);
   o.settle(earlier[0]);
@@ -449,7 +449,7 @@ do {
   let o = Outbox.empty();
   let x = id(o.add(alice, note("x", ?"k", null), 0, 3 * HOUR, 1_000_000, 0));
   o.settle(o.take(10)[0]);
-  assert o.markReceived(x);
+  assert o.markReceived(x, 0);
 
   ignore o.add(alice, note("y", ?"k", null), 0, 4 * HOUR, 1_000_000, 2 * HOUR);
 
@@ -488,7 +488,7 @@ do {
   let (live, expired) = o.sendable(o.take(1), 3 * MINUTE);
   assert expired.size() == 0;
   assert live.size() == 1;
-  switch (o.contentOf(switch id { case (?id) id; case null (0 : Nat64) })) {
+  switch (o.contentOf(switch id { case (?id) id; case null (0 : Nat64) }, 0)) {
     case (?content) assert content.title == "two";
     case null assert false
   }
@@ -549,7 +549,7 @@ do {
   switch (o.entryOf(hers)) { case (?_) {}; case null assert false };
   ignore o.sweep(HOUR);
   switch (o.entryOf(hers)) { case null {}; case (?_) assert false };
-  switch (o.contentOf(hers)) { case null {}; case (?_) assert false }
+  switch (o.contentOf(hers, 0)) { case null {}; case (?_) assert false }
 };
 
 // At the ceiling, waiting and parked entries are shed alike: the lowest lane
@@ -611,7 +611,7 @@ do {
   o.promote(30 * HOUR - 1);
   let second = o.take(10);
 
-  assert o.markReceived(notification);
+  assert o.markReceived(notification, 0);
   assert o.park(second[0], 30 * HOUR - 1) == ?#accepted;
 
   assert o.holds(notification);
@@ -629,7 +629,7 @@ do {
   o.promote(30 * HOUR - 1);
   let second = o.take(10);
 
-  assert o.markOpened(notification);
+  assert o.markOpened(notification, 0);
   assert o.park(second[0], 30 * HOUR - 1) == ?#accepted;
 
   assert o.holds(notification);
@@ -647,7 +647,7 @@ do {
   let second = o.take(10);
   ignore o.add(alice, note("other", ?"o", null), 0, 30 * HOUR, 1_000_000, 30 * HOUR - 1);
 
-  assert o.markReceived(x);
+  assert o.markReceived(x, 0);
   o.dismiss(alice, "k");
   assert o.park(second[0], 30 * HOUR - 1) == null;
 
@@ -685,4 +685,30 @@ do {
   assert Outbox.intBytes(large / 2) == 4_097;
   assert Outbox.intBytes(-(large / 2)) == 4_096;
   assert Outbox.intBytes(-(large / 2) - 1) == 4_097
+};
+
+// Past its expiry a notification reads as gone, before any sweep: no content,
+// no receipt, no open.
+do {
+  let o = Outbox.empty();
+  let x = id(o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0));
+  o.settle(o.take(1)[0]);
+
+  assert o.contentOf(x, HOUR - 1) != null;
+  assert o.contentOf(x, HOUR) == null;
+  assert not o.markReceived(x, HOUR);
+  assert not o.markOpened(x, HOUR)
+};
+
+// Accepted content is something to wake for when it expires, to free its room.
+do {
+  let o = Outbox.empty();
+  ignore o.add(alice, note("x", ?"k", null), 0, HOUR, 1_000_000, 0);
+  o.settle(o.take(1)[0]);
+
+  assert o.nextDue() == ?HOUR;
+
+  ignore o.add(alice, note("y", ?"j", null), 0, 3 * HOUR, 1_000_000, 0);
+  assert o.defer(o.take(1)[0], 2 * HOUR) == null;
+  assert o.nextDue() == ?HOUR
 }

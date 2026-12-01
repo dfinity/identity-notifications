@@ -57,6 +57,10 @@
   attempt is settled, and counted, as accepted when that attempt fails, so its
   content stays until it expires for the devices still to pull it, and it is
   not counted as dropped.
+* A notification past its expiry reads as gone: its content is not served,
+  and a receipt or an open for it is not counted, whether or not a flush has
+  removed it yet. The outbox also wakes when accepted content expires, so an
+  idle canister frees that room.
 * A pull's origin is compared in Internet Identity's spelling of the configured
   origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
 

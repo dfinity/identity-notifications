@@ -157,7 +157,7 @@ mixin<system>(state : State.State) {
     id : Nat64
   ) : async ?Types.Content {
     if (not isReaderOf(id, caller)) return null;
-    state.outbox.contentOf(id)
+    state.outbox.contentOf(id, Time.now())
   };
 
   /// Delivered. Content stays until it expires, because another of the user's
@@ -165,7 +165,7 @@ mixin<system>(state : State.State) {
   public shared ({ caller }) func _internet_identity_notification_received(id : Nat64) : async () {
     if (not isReaderOf(id, caller)) return;
     if (not state.outbox.holds(id)) return;
-    if (not state.outbox.markReceived(id)) return;
+    if (not state.outbox.markReceived(id, Time.now())) return;
     switch (state.outbox.entryOf(id)) {
       case (?entry) Flush.count(state.pipeline, entry, #received);
       case null {}
@@ -175,7 +175,7 @@ mixin<system>(state : State.State) {
   /// Somebody acted on the notification a channel showed them.
   public shared ({ caller }) func _internet_identity_notification_opened(id : Nat64) : async () {
     if (not isReaderOf(id, caller)) return;
-    if (not state.outbox.markOpened(id)) return;
+    if (not state.outbox.markOpened(id, Time.now())) return;
     switch (state.outbox.entryOf(id)) {
       case (?entry) Flush.count(state.pipeline, entry, #opened);
       case null {}
@@ -227,7 +227,8 @@ mixin<system>(state : State.State) {
 
   /// Sets the wake-up for when the outbox next has something to do: the
   /// coalesce window where anything is waiting, the due time where an entry is
-  /// parked for later, and no timer at all for an empty outbox. A call in
+  /// parked for later or accepted content expires, and no timer at all for an
+  /// empty outbox. A call in
   /// flight carries its own wake-up, and one already set for later gives way to
   /// a nearer one.
   func arm<system>() {

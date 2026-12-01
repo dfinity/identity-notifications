@@ -259,14 +259,14 @@ fn accepted_content_is_kept_until_it_expires_and_no_longer() {
 
     let id = identity_notifications::internal::ids::keyed(user(0), "kept");
     assert_eq!(
-        world.store.content_of(id).map(|content| content.title),
+        world.store.content_of(id, 0).map(|content| content.title),
         Some("New message".to_string()),
         "a channel may still pull it"
     );
 
     world.flush(HOUR + RETENTION);
     assert!(
-        world.store.content_of(id).is_none(),
+        world.store.content_of(id, 0).is_none(),
         "past its expiry nothing will pull it"
     );
 }
@@ -295,7 +295,7 @@ fn an_accepted_notification_says_which_account_may_pull_it() {
 
     world.flush(HOUR + RETENTION);
     assert!(
-        world.store.content_of(theirs).is_none(),
+        world.store.content_of(theirs, 0).is_none(),
         "content goes at expiry"
     );
     assert!(
@@ -325,7 +325,7 @@ fn a_notification_out_with_a_batch_still_says_who_it_is_for() {
         "the resent notification is out with a batch"
     );
     assert!(
-        world.store.content_of(id).is_some(),
+        world.store.content_of(id, 0).is_some(),
         "and its content is still there to pull"
     );
     assert_eq!(
@@ -361,8 +361,8 @@ fn a_campaign_nobody_opens_does_not_accumulate() {
     // canister holds is one round's worth rather than four.
     let stale = identity_notifications::internal::ids::keyed(user(0), "campaign-0-0");
     let current = identity_notifications::internal::ids::keyed(user(0), "campaign-3-0");
-    assert!(world.store.content_of(stale).is_none());
-    assert!(world.store.content_of(current).is_some());
+    assert!(world.store.content_of(stale, 0).is_none());
+    assert!(world.store.content_of(current, 0).is_some());
 }
 
 #[test]
@@ -525,7 +525,7 @@ fn an_upgrade_serialises_nothing_and_loses_nothing() {
 
     // The same memories, a fresh handle: what a post_upgrade does.
     let reopened = Store::new(manager, MEMORY_IDS, 0);
-    assert!(reopened.content_of(id).is_some(), "content survives");
+    assert!(reopened.content_of(id, 0).is_some(), "content survives");
     assert_eq!(reopened.backlog(), 1, "the outbox survives");
     assert_eq!(reopened.hours().len(), 1, "metrics survive");
 }
@@ -554,9 +554,9 @@ fn a_receipt_counts_in_the_hour_and_funnel_the_notification_came_in() {
         .expect("added");
     assert_eq!(world.flush(HOUR).accepted, 1);
 
-    assert!(world.store.mark_received(id));
+    assert!(world.store.mark_received(id, 0));
     assert!(
-        !world.store.mark_received(id),
+        !world.store.mark_received(id, 0),
         "a second channel adds nothing"
     );
 
@@ -581,12 +581,12 @@ fn a_receipt_and_an_open_while_the_batch_is_out_are_kept() {
     let batch = world.store.take(10);
     assert_eq!(batch.len(), 1);
 
-    assert!(world.store.mark_received(id), "received mid-batch");
-    assert!(world.store.mark_opened(id), "and opened");
+    assert!(world.store.mark_received(id, 0), "received mid-batch");
+    assert!(world.store.mark_opened(id, 0), "and opened");
     flush::apply(&mut world.store, batch, Outcome::Answered(Vec::new()), HOUR);
 
-    assert!(!world.store.mark_received(id), "counted once");
-    assert!(!world.store.mark_opened(id), "counted once");
+    assert!(!world.store.mark_received(id, 0), "counted once");
+    assert!(!world.store.mark_opened(id, 0), "counted once");
 
     world.flush(3 * HOUR);
     let counts = world.store.hours()[0].counts.clone();

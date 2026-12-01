@@ -264,11 +264,16 @@ module {
   };
 
   /// When the outbox next has something to do: now, where anything is waiting,
-  /// or the soonest parked entry's turn. Nothing queued, no answer.
+  /// or else the sooner of the soonest parked entry's turn and the soonest
+  /// accepted entry's expiry, when its content goes. Nothing held, no answer.
   public func nextDue(self : State) : ?Time.Time {
     if (self.ready.size() > 0) return ?0;
-    for (((at, _), _) in self.parked.entries()) return ?at;
-    null
+    switch (self.parked.minEntry(), self.accepted.minEntry()) {
+      case (?((due, _), _), ?((expiry, _), _)) ?Int.min(due, expiry);
+      case (?((due, _), _), null) ?due;
+      case (null, ?((expiry, _), _)) ?expiry;
+      case (null, null) null
+    }
   };
 
   /// Up to `count` entries out of their lanes, out with a batch until
@@ -335,9 +340,10 @@ module {
 
   /// Whether this is the first channel to report showing the notification.
   /// Every channel a recipient has is woken for it, so the report comes once
-  /// per channel and the delivery is counted on the first.
-  public func markReceived(self : State, id : Nat64) : Bool {
-    switch (self.entries.get(Nat64.compare, id)) {
+  /// per channel and the delivery is counted on the first. A notification past
+  /// its expiry is gone, whether or not a sweep has removed it yet.
+  public func markReceived(self : State, id : Nat64, now : Time.Time) : Bool {
+    switch (liveEntryOf(self, id, now)) {
       case (?entry) {
         if (entry.received) return false;
         entry.received := true;
@@ -347,9 +353,10 @@ module {
     }
   };
 
-  /// Whether this is the first time somebody acted on the notification.
-  public func markOpened(self : State, id : Nat64) : Bool {
-    switch (self.entries.get(Nat64.compare, id)) {
+  /// Whether this is the first time somebody acted on the notification. Not
+  /// once it has expired.
+  public func markOpened(self : State, id : Nat64, now : Time.Time) : Bool {
+    switch (liveEntryOf(self, id, now)) {
       case (?entry) {
         if (entry.opened) return false;
         entry.opened := true;
@@ -362,7 +369,18 @@ module {
   /// The entry a step belongs to, so it can be counted where it came in.
   public func entryOf(self : State, id : Nat64) : ?Entry = self.entries.get(Nat64.compare, id);
 
-  public func contentOf(self : State, id : Nat64) : ?Types.Content = self.content.get(Nat64.compare, id);
+  /// What a channel may pull: nothing once the notification has expired,
+  /// whether or not a sweep has removed it yet.
+  public func contentOf(self : State, id : Nat64, now : Time.Time) : ?Types.Content {
+    let ?_ = liveEntryOf(self, id, now) else return null;
+    self.content.get(Nat64.compare, id)
+  };
+
+  func liveEntryOf(self : State, id : Nat64, now : Time.Time) : ?Entry {
+    let ?entry = self.entries.get(Nat64.compare, id) else return null;
+    if (entry.expiresAt <= now) return null;
+    ?entry
+  };
 
   /// `false` when there is no such notification to have received.
   public func holds(self : State, id : Nat64) : Bool = switch (self.content.get(Nat64.compare, id)) {

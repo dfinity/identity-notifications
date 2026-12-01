@@ -230,7 +230,7 @@ do {
   let second = flush(w, 2 * HOUR - 1);
   assert second.sent == 1 and second.accepted == 0;
   assert w.outbox.backlog() == 0;
-  switch (w.outbox.contentOf(Ids.keyed(user(0), "m"))) {
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "m"), 0)) {
     case null {};
     case (?_) assert false
   };
@@ -245,13 +245,13 @@ do {
   send(w, user(0), message("kept", null, null), HOUR);
   ignore flush(w, HOUR);
 
-  switch (w.outbox.contentOf(Ids.keyed(user(0), "kept"))) {
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "kept"), 0)) {
     case (?content) assert content.title == "New message";
     case null assert false
   };
 
   ignore flush(w, HOUR + RETENTION);
-  switch (w.outbox.contentOf(Ids.keyed(user(0), "kept"))) {
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "kept"), 0)) {
     case null {};
     case (?_) assert false
   }
@@ -276,11 +276,11 @@ do {
     assert flush(w, at).accepted == 500
   };
 
-  switch (w.outbox.contentOf(Ids.keyed(user(0), "campaign-0-0"))) {
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "campaign-0-0"), 0)) {
     case null {};
     case (?_) assert false
   };
-  switch (w.outbox.contentOf(Ids.keyed(user(0), "campaign-3-0"))) {
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "campaign-3-0"), 0)) {
     case (?_) {};
     case null assert false
   }
@@ -326,13 +326,13 @@ do {
   assert shed > 0;
 
   switch urgent {
-    case (?id) switch (w.outbox.contentOf(id)) {
+    case (?id) switch (w.outbox.contentOf(id, 0)) {
       case (?_) {};
       case null assert false
     };
     case null assert false
   };
-  switch (w.outbox.contentOf(Ids.keyed(user(0), "kept"))) {
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "kept"), 0)) {
     case (?_) {};
     case null assert false
   }

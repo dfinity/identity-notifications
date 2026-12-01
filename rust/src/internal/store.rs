@@ -450,7 +450,9 @@ impl Store {
     }
 
     /// When the outbox next has something to do: now, where anything is
-    /// waiting, or the soonest parked entry's turn. Nothing queued, no answer.
+    /// waiting, or else the sooner of the soonest parked entry's turn and the
+    /// soonest accepted entry's expiry, when its content goes. Nothing held, no
+    /// answer.
     pub fn next_due(&self) -> Option<u64> {
         let waiting = (0..LANES).any(|lane| {
             self.entries
@@ -462,12 +464,21 @@ impl Store {
             return Some(0);
         }
 
-        self.entries
+        let parked = self
+            .entries
             .range(EntryKey::parked_start()..=EntryKey::parked_due_by(u64::MAX))
             .find_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry.due_at),
                 Row::Slot(_) => None,
-            })
+            });
+        let expiring = self
+            .entries
+            .range(EntryKey::accepted_start()..=EntryKey::accepted_expired_by(u64::MAX))
+            .find_map(|row| match row.value() {
+                Row::Entry(entry) => Some(entry.expires_at),
+                Row::Slot(_) => None,
+            });
+        [parked, expiring].into_iter().flatten().min()
     }
 
     /// Returns parked entries to their lanes once they are due.
@@ -690,9 +701,10 @@ impl Store {
 
     /// Whether this is the first channel to report showing the notification.
     /// Every channel a recipient has is woken for it, so the report comes once
-    /// per channel and the delivery is counted on the first.
-    pub fn mark_received(&mut self, id: NotificationId) -> bool {
-        let Some(slot) = self.slot_of(id) else {
+    /// per channel and the delivery is counted on the first. A notification
+    /// past its expiry is gone, whether or not a sweep has removed it yet.
+    pub fn mark_received(&mut self, id: NotificationId, now: u64) -> bool {
+        let Some(slot) = self.live_slot_of(id, now) else {
             return false;
         };
         let Some(Row::Entry(mut entry)) = self.entries.get(&slot.key(id)) else {
@@ -710,9 +722,9 @@ impl Store {
 
     /// Whether this is the first time somebody acted on the notification.
     /// Counted once, like a delivery: several channels may show it, and the
-    /// person opens it on one of them.
-    pub fn mark_opened(&mut self, id: NotificationId) -> bool {
-        let Some(slot) = self.slot_of(id) else {
+    /// person opens it on one of them. Not once it has expired.
+    pub fn mark_opened(&mut self, id: NotificationId, now: u64) -> bool {
+        let Some(slot) = self.live_slot_of(id, now) else {
             return false;
         };
         let Some(Row::Entry(mut entry)) = self.entries.get(&slot.key(id)) else {
@@ -728,7 +740,10 @@ impl Store {
         true
     }
 
-    pub fn content_of(&self, id: NotificationId) -> Option<Content> {
+    /// What a channel may pull: nothing once the notification has expired,
+    /// whether or not a sweep has removed it yet.
+    pub fn content_of(&self, id: NotificationId, now: u64) -> Option<Content> {
+        self.live_slot_of(id, now)?;
         self.content.get(&id).map(|StoredContent(content)| content)
     }
 
@@ -957,6 +972,11 @@ impl Store {
         self.content
             .get(&id)
             .is_some_and(|StoredContent(content)| content.dismissed)
+    }
+
+    /// Where a notification stands, while it has not expired.
+    fn live_slot_of(&self, id: NotificationId, now: u64) -> Option<Slot> {
+        self.slot_of(id).filter(|slot| slot.expires_at > now)
     }
 
     fn slot_of(&self, id: NotificationId) -> Option<Slot> {
@@ -1472,7 +1492,7 @@ mod tests {
         let second = store.add(alice(), note("two", Some("k"), None), HOUR, ROOMY, 0);
 
         assert_eq!(first, second);
-        assert_eq!(store.content_of(first.unwrap()).unwrap().title, "two");
+        assert_eq!(store.content_of(first.unwrap(), 0).unwrap().title, "two");
         assert_eq!(store.take(10).len(), 1, "one entry, not two");
     }
 
@@ -1532,7 +1552,10 @@ mod tests {
             "the attempt lands before the expiry it is for"
         );
         store.park(second[0], 20 * HOUR);
-        assert!(store.content_of(id).is_none(), "a second refusal drops it");
+        assert!(
+            store.content_of(id, 0).is_none(),
+            "a second refusal drops it"
+        );
         assert_eq!(store.backlog(), 0);
         assert_eq!(store.hours()[0].counts.dropped, 1, "counted once");
     }
@@ -1574,14 +1597,14 @@ mod tests {
 
         let kept = campaign
             .iter()
-            .filter(|id| store.content_of(**id).is_some())
+            .filter(|id| store.content_of(**id, 0).is_some())
             .count();
         assert!(
             kept < campaign.len(),
             "the campaign paid for the room: {kept} of {} still held",
             campaign.len()
         );
-        assert!(store.content_of(urgent).is_some());
+        assert!(store.content_of(urgent, 0).is_some());
         assert_eq!(store.backlog() as usize, kept + 1, "what is shed is gone");
     }
 
@@ -1668,7 +1691,7 @@ mod tests {
         store.promote(30 * HOUR - 1);
         let second = store.take(10).pop().unwrap();
 
-        assert!(store.mark_received(id), "a channel shows it mid-call");
+        assert!(store.mark_received(id, 0), "a channel shows it mid-call");
         store.park(second, 30 * HOUR - 1);
 
         assert!(store.holds(id), "kept for the devices still to pull it");
@@ -1690,7 +1713,7 @@ mod tests {
         store.promote(30 * HOUR - 1);
         let second = store.take(10).pop().unwrap();
 
-        assert!(store.mark_opened(id), "somebody acts on it mid-call");
+        assert!(store.mark_opened(id, 0), "somebody acts on it mid-call");
         store.park(second, 30 * HOUR - 1);
 
         assert!(store.holds(id));
@@ -1925,7 +1948,7 @@ mod tests {
         assert!(live.is_empty());
         assert_eq!(expired, 0, "a dismissal is not a delivery failure");
         assert_eq!(store.backlog(), 0, "nothing left to send");
-        assert!(store.content_of(id).unwrap().dismissed);
+        assert!(store.content_of(id, 0).unwrap().dismissed);
 
         store.sweep(HOUR);
         assert!(!store.holds(id), "gone once it expires");
@@ -1980,11 +2003,11 @@ mod tests {
         };
 
         let reopened = Store::new(manager, MEMORY_IDS, 0);
-        assert!(reopened.content_of(id).is_some(), "content survives");
+        assert!(reopened.content_of(id, 0).is_some(), "content survives");
         assert_eq!(reopened.backlog(), 1, "the outbox survives");
         assert_eq!(
             reopened.stored_content_bytes(),
-            size_of_content(&reopened.content_of(id).unwrap()),
+            size_of_content(&reopened.content_of(id, 0).unwrap()),
             "and what it holds"
         );
         assert_eq!(reopened.hours().len(), 1, "metrics survive");
@@ -2076,7 +2099,7 @@ mod tests {
         );
         assert_eq!(store.backlog(), 0);
         assert_eq!(store.stored_content_bytes(), 0);
-        assert!(store.content_of(id).is_none());
+        assert!(store.content_of(id, 0).is_none());
         assert!(store.hours().is_empty());
         assert!(store
             .add(alice(), note("new", Some("k"), None), HOUR, ROOMY, 0)
@@ -2115,7 +2138,7 @@ mod tests {
             "the second send is not stuck with the first window"
         );
         assert_eq!(live.len(), 1);
-        assert_eq!(store.content_of(id).unwrap().title, "two");
+        assert_eq!(store.content_of(id, 0).unwrap().title, "two");
     }
 
     #[test]
@@ -2172,14 +2195,48 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_past_its_expiry_reads_as_gone_before_any_sweep() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let entry = store.take(1).pop().unwrap();
+        store.settle(&entry);
+
+        assert!(store.content_of(id, HOUR - 1).is_some());
+        assert!(store.content_of(id, HOUR).is_none(), "no content");
+        assert!(!store.mark_received(id, HOUR), "no receipt");
+        assert!(!store.mark_opened(id, HOUR), "no open");
+        assert!(store.hours().is_empty(), "nothing counted");
+    }
+
+    #[test]
+    fn accepted_content_is_something_to_wake_for_when_it_expires() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let entry = store.take(1).pop().unwrap();
+        store.settle(&entry);
+
+        assert_eq!(store.next_due(), Some(HOUR), "to free its room");
+
+        store.add(alice(), note("y", Some("j"), None), 3 * HOUR, ROOMY, 0);
+        let parked = store.take(1).pop().unwrap();
+        store.defer(parked, 2 * HOUR);
+        assert_eq!(store.next_due(), Some(HOUR), "the sooner of the two");
+    }
+
+    #[test]
     fn a_delivery_counts_once_however_many_channels_show_it() {
         let mut store = store();
         let id = store
             .add(alice(), note("one", Some("k"), None), HOUR, ROOMY, 0)
             .unwrap();
 
-        assert!(store.mark_received(id), "the first channel to report it");
-        assert!(!store.mark_received(id), "the second is the same delivery");
+        assert!(store.mark_received(id, 0), "the first channel to report it");
+        assert!(
+            !store.mark_received(id, 0),
+            "the second is the same delivery"
+        );
     }
 
     #[test]
@@ -2203,7 +2260,7 @@ mod tests {
             .unwrap();
         let entry = store.take(1).pop().unwrap();
         store.settle(&entry);
-        assert!(store.mark_received(id));
+        assert!(store.mark_received(id, 0));
 
         store.sweep(HOUR);
 
@@ -2238,12 +2295,12 @@ mod tests {
         let entry = store.take(1).pop().unwrap();
         store.settle(&entry);
 
-        assert!(store.mark_opened(id), "somebody acted on it");
-        assert!(!store.mark_opened(id), "and cannot act on it twice");
+        assert!(store.mark_opened(id, 0), "somebody acted on it");
+        assert!(!store.mark_opened(id, 0), "and cannot act on it twice");
         assert_eq!(store.hours()[0].counts.opened, 1);
 
         store.sweep(HOUR);
-        assert!(!store.mark_opened(id), "its window has closed");
+        assert!(!store.mark_opened(id, 0), "its window has closed");
         assert_eq!(store.hours()[0].counts.opened, 1);
     }
 
@@ -2308,7 +2365,7 @@ mod tests {
         store.dismiss(alice(), "k");
 
         assert!(store.holds(id), "a device woken for it still pulls it");
-        assert!(store.content_of(id).unwrap().dismissed);
+        assert!(store.content_of(id, 0).unwrap().dismissed);
         store.sweep(HOUR);
         assert!(!store.holds(id), "gone once it expires");
     }
@@ -2324,7 +2381,7 @@ mod tests {
         store.dismiss(alice(), "k");
         store.settle(&batch[0]);
 
-        assert!(store.content_of(id).unwrap().dismissed);
+        assert!(store.content_of(id, 0).unwrap().dismissed);
     }
 
     #[test]
@@ -2410,12 +2467,12 @@ mod tests {
             30 * HOUR - 1,
         );
 
-        assert!(store.mark_received(id));
+        assert!(store.mark_received(id, 0));
         store.dismiss(alice(), "k");
         store.park(second, 30 * HOUR - 1);
 
         assert_eq!(store.backlog(), 1, "only the other one is still to send");
-        assert!(store.content_of(id).unwrap().dismissed);
+        assert!(store.content_of(id, 0).unwrap().dismissed);
         assert_eq!(dropped(&store), 0);
     }
 
@@ -2433,7 +2490,7 @@ mod tests {
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].expires_at, 2 * HOUR, "the later window");
         assert_eq!(batch[0].queued_hour, 0, "the same entry");
-        assert_eq!(store.content_of(id).unwrap().title, "y");
+        assert_eq!(store.content_of(id, 0).unwrap().title, "y");
     }
 
     #[test]
@@ -2450,7 +2507,7 @@ mod tests {
         store.promote(HOUR - 1);
         let second = store.take(10);
         assert!(second[0].retried, "the second attempt is still its last");
-        assert_eq!(store.content_of(id).unwrap().title, "y");
+        assert_eq!(store.content_of(id, 0).unwrap().title, "y");
         store.park(second[0], HOUR - 1);
         assert!(!store.holds(id), "so a second refusal drops it");
     }
@@ -2462,7 +2519,7 @@ mod tests {
             .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
             .unwrap();
         let earlier = store.take(10);
-        store.mark_received(id);
+        store.mark_received(id, 0);
 
         store.add(
             alice(),
@@ -2489,7 +2546,7 @@ mod tests {
             .unwrap();
         let batch = store.take(10);
         store.settle(&batch[0]);
-        store.mark_received(id);
+        store.mark_received(id, 0);
 
         // The original has not expired yet, so this replaces a live one.
         store.add(
@@ -2518,6 +2575,6 @@ mod tests {
 
         store.add(alice(), note("y", Some("k"), None), HOUR, ROOMY, 0);
 
-        assert!(!store.content_of(id).unwrap().dismissed);
+        assert!(!store.content_of(id, 0).unwrap().dismissed);
     }
 }

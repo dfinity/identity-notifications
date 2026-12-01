@@ -187,7 +187,7 @@ pub fn notification_opened(id: NotificationId) {
     if !is_reader_of(id) {
         return;
     }
-    with_store(|store| store.mark_opened(id));
+    with_store(|store| store.mark_opened(id, time()));
 }
 
 /// Drops a funnel's row. What it counted goes with it, and notifications still
@@ -227,7 +227,7 @@ pub fn notification_content(id: NotificationId) -> Option<Content> {
     if !is_reader_of(id) {
         return None;
     }
-    with_store(|store| store.content_of(id)).flatten()
+    with_store(|store| store.content_of(id, time())).flatten()
 }
 
 /// Records that a channel showed the notification.
@@ -235,7 +235,7 @@ pub fn notification_received(id: NotificationId) {
     if !is_reader_of(id) {
         return;
     }
-    with_store(|store| store.holds(id) && store.mark_received(id));
+    with_store(|store| store.holds(id) && store.mark_received(id, time()));
 }
 
 /// The endpoints a channel calls, Internet Identity or the recipient's own
@@ -312,7 +312,7 @@ fn sender_info() -> Option<SenderInfo> {
 
 /// Sets the wake-up for when the outbox next has something to do: the coalesce
 /// window where anything is waiting, the due time where an entry is parked for
-/// later, and no timer at all for an empty outbox. A call in flight carries its
+/// later or accepted content expires, and no timer at all for an empty outbox. A call in flight carries its
 /// own wake-up, and one already set for later gives way to a nearer one.
 fn arm() {
     if FLUSHING.with_borrow(|flushing| *flushing) {
