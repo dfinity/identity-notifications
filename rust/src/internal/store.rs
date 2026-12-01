@@ -1690,6 +1690,41 @@ mod tests {
     }
 
     #[test]
+    fn a_number_costs_its_little_endian_or_twos_complement_bytes() {
+        let nat = |value: candid::Nat| size_of_value(&Value::Nat(value));
+        let int = |value: candid::Int| size_of_value(&Value::Int(value));
+        let large = candid::Nat(candid::Nat::from(1_u8).0 << (8 * 4_096_usize));
+        let half = candid::Int::from(large.clone()) / candid::Int::from(2);
+        let one = || candid::Int::from(1);
+
+        assert_eq!(nat(0_u8.into()), 1);
+        assert_eq!(nat(255_u8.into()), 1);
+        assert_eq!(nat(256_u16.into()), 2);
+        assert_eq!(nat(65_535_u16.into()), 2);
+        assert_eq!(nat(65_536_u32.into()), 3);
+        assert_eq!(nat(u64::MAX.into()), 8);
+        assert_eq!(nat(candid::Nat::from(u64::MAX) + 1_u8), 9);
+        assert_eq!(nat(large.clone() - 1_u8), 4_096);
+        assert_eq!(nat(large), 4_097);
+
+        assert_eq!(int(0.into()), 1);
+        assert_eq!(int(127.into()), 1);
+        assert_eq!(int(128.into()), 2);
+        assert_eq!(int((-128).into()), 1);
+        assert_eq!(int((-129).into()), 2);
+        assert_eq!(int(32_767.into()), 2);
+        assert_eq!(int((-32_768).into()), 2);
+        assert_eq!(int(i64::MAX.into()), 8);
+        assert_eq!(int(i64::MIN.into()), 8);
+        assert_eq!(int(candid::Int::from(i64::MAX) + one()), 9);
+        assert_eq!(int(candid::Int::from(i64::MIN) - one()), 9);
+        assert_eq!(int(half.clone() - one()), 4_096);
+        assert_eq!(int(half.clone()), 4_097);
+        assert_eq!(int(candid::Int::from(0) - half.clone()), 4_096);
+        assert_eq!(int(candid::Int::from(0) - half - one()), 4_097);
+    }
+
+    #[test]
     fn metadata_nesting_to_the_limit_is_kept_and_deeper_is_refused() {
         let nested = |levels: usize| {
             let mut value = Value::Text("leaf".into());

@@ -605,4 +605,36 @@ do {
 
   assert o.backlog() == 1;
   assert dismissed(o, x)
+};
+
+// A number costs the bytes Rust counts for it: little-endian for a `Nat`, two's
+// complement for an `Int`, at least one, however large.
+do {
+  let large = 2 ** (8 * 4_096);
+
+  assert Outbox.natBytes(0) == 1;
+  assert Outbox.natBytes(255) == 1;
+  assert Outbox.natBytes(256) == 2;
+  assert Outbox.natBytes(65_535) == 2;
+  assert Outbox.natBytes(65_536) == 3;
+  assert Outbox.natBytes(2 ** 64 - 1) == 8;
+  assert Outbox.natBytes(2 ** 64) == 9;
+  assert Outbox.natBytes(large - 1) == 4_096;
+  assert Outbox.natBytes(large) == 4_097;
+
+  assert Outbox.intBytes(0) == 1;
+  assert Outbox.intBytes(127) == 1;
+  assert Outbox.intBytes(128) == 2;
+  assert Outbox.intBytes(-128) == 1;
+  assert Outbox.intBytes(-129) == 2;
+  assert Outbox.intBytes(32_767) == 2;
+  assert Outbox.intBytes(-32_768) == 2;
+  assert Outbox.intBytes(2 ** 63 - 1) == 8;
+  assert Outbox.intBytes(-(2 ** 63)) == 8;
+  assert Outbox.intBytes(2 ** 63) == 9;
+  assert Outbox.intBytes(-(2 ** 63) - 1) == 9;
+  assert Outbox.intBytes(large / 2 - 1) == 4_096;
+  assert Outbox.intBytes(large / 2) == 4_097;
+  assert Outbox.intBytes(-(large / 2)) == 4_096;
+  assert Outbox.intBytes(-(large / 2) - 1) == 4_097
 }

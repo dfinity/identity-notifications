@@ -522,26 +522,31 @@ module {
   };
 
   /// The bytes of a `Nat` in little-endian, at least one, as Rust counts it.
-  func natBytes(nat : Nat) : Nat {
-    var count = 1;
-    var rest = nat / 256;
-    while (rest > 0) {
-      count += 1;
-      rest /= 256
+  /// The bound squares until it passes the value, and a binary search between
+  /// the last two bounds finds the count, so a large value costs a logarithmic
+  /// number of big-number operations rather than one division per byte.
+  public func natBytes(nat : Nat) : Nat {
+    var low = 0;
+    var high = 1;
+    var bound = 256;
+    while (nat >= bound) {
+      low := high;
+      high *= 2;
+      bound *= bound
     };
-    count
+    while (high > low + 1) {
+      let middle = (low + high) / 2;
+      if (nat < 256 ** middle) high := middle else low := middle
+    };
+    high
   };
 
   /// The bytes of an `Int` in two's complement, at least one, as Rust counts
-  /// it.
-  func intBytes(int : Int) : Nat {
-    var count = 1;
-    var bound : Int = 128;
-    while (int >= bound or int < -bound) {
-      count += 1;
-      bound *= 256
-    };
-    count
+  /// it: `count` bytes hold `-128 * 256 ** (count - 1)` up to one less than its
+  /// magnitude, so the count is the one twice the magnitude takes as a `Nat`.
+  public func intBytes(int : Int) : Nat {
+    let magnitude = if (int >= 0) Int.abs(int) else Int.abs(int) - 1;
+    natBytes(2 * magnitude)
   };
 
   /// Whether every value in a map nests no deeper than `levels`. Stops at the
