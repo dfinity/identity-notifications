@@ -39,11 +39,11 @@ pub enum Urgency {
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Notification {
-    /// At most 128 characters, longer is cut with "…". Line breaks and tabs
+    /// At most 128 characters, longer is cut. Line breaks and tabs
     /// become spaces, and other control characters and bidi overrides are
     /// removed. An empty title goes out blank.
     pub title: String,
-    /// At most 1024 characters, longer is cut with "…". Line breaks are kept;
+    /// At most 1024 characters, longer is cut. Line breaks are kept;
     /// other control characters and bidi overrides are removed.
     pub body: Option<String>,
     /// Where acting on it takes them: a path on this frontend, such as

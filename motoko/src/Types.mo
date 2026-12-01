@@ -14,11 +14,11 @@ module {
   /// notification goes out, and what was fixed is counted in `metrics()` as an
   /// `ErrorKind`. Lengths count Unicode scalar values (`Char`s).
   public type Notification = {
-    /// At most 128 characters, longer is cut with "…". Line breaks and tabs
+    /// At most 128 characters, longer is cut. Line breaks and tabs
     /// become spaces, and other control characters and bidi overrides are
     /// removed. An empty title goes out blank.
     title : Text;
-    /// At most 1024 characters, longer is cut with "…". Line breaks are kept;
+    /// At most 1024 characters, longer is cut. Line breaks are kept;
     /// other control characters and bidi overrides are removed.
     body : ?Text;
     /// Where acting on it takes them: a path on this frontend, such as

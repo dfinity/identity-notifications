@@ -196,9 +196,12 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
     };
 
     /// Drops a funnel's row. What it counted goes with it, and notifications
-    /// still carrying it are counted in their hour alone.
+    /// still carrying it are counted in their hour alone. `name` is cleaned as
+    /// `send` cleans a notification's `funnel`, so the name the app sent finds
+    /// its row.
     public func forgetFunnel(name : Text) {
-      state.pipeline.forgetFunnel(name)
+      let ?cleaned = Input.funnel(name) else return;
+      state.pipeline.forgetFunnel(cleaned)
     }
   };
 

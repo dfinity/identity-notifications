@@ -102,6 +102,10 @@ module {
     }
   };
 
+  /// The funnel `send` counts a notification labelled `name` in, so
+  /// forgetting the name an app sent finds the row it was counted in.
+  public func funnel(name : Text) : ?Text = funnelName(name, List.empty<Issue>());
+
   /// A stored path joined to `origin`, the frontend it is on.
   public func absolute(origin : Text, path : Text) : Text = origin.trimEnd(#char '/') # path;
 
@@ -374,8 +378,8 @@ module {
     nanoseconds
   };
 
-  /// `text` cut to `limit` characters, the last of them "…", where it is
-  /// longer.
+  /// `text` cut to its first `limit` characters, where it is longer. No
+  /// ellipsis is added: the system that shows it adds its own.
   func cut(text : Text, limit : Nat, kind : Types.ErrorKind, field : Text, given : Text, issues : List.List<Issue>) : Text {
     let count = text.size();
     if (count <= limit) return text;
@@ -392,11 +396,11 @@ module {
     var kept = "";
     var count = 0;
     label taking for (character in text.chars()) {
-      if (count + 1 >= limit) break taking;
+      if (count >= limit) break taking;
       kept #= character.toText();
       count += 1
     };
-    kept # "…"
+    kept
   };
 
   /// Whether every value in a map nests no deeper than `levels`. Stops at the

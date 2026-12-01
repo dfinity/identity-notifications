@@ -1,6 +1,5 @@
 import Array "mo:core/Array";
 import Input "../src/Internal/Input";
-import Text "mo:core/Text";
 import Time "mo:core/Time";
 import Types "../src/Types";
 
@@ -76,15 +75,28 @@ do {
   assert kinds(result) == [#urlInvalid, #funnelInvalid]
 };
 
-// A long title is cut at a character, with an ellipsis.
+// A long title is cut at a character, with no ellipsis of its own.
 do {
   let result = Input.normalize(plain(repeat("🍝", 200)), ORIGIN);
 
-  assert result.notification.title.size() == Input.TITLE_LIMIT;
-  assert Text.endsWith(result.notification.title, #text "🍝…");
+  assert result.notification.title == repeat("🍝", Input.TITLE_LIMIT);
   assert kinds(result) == [#titleTooLong];
   assert result.issues[0].detail == "200 characters, cut to 128";
   assert Input.normalize(plain(repeat("x", Input.TITLE_LIMIT)), ORIGIN).issues.size() == 0
+};
+
+// A long blank title is cut, and still counted as empty.
+do {
+  let result = Input.normalize(plain(repeat(" ", 200)), ORIGIN);
+
+  assert result.notification.title == repeat(" ", Input.TITLE_LIMIT);
+  assert kinds(result) == [#titleTooLong, #titleEmpty]
+};
+
+// Forgetting a funnel names the row send counted it in.
+for (name in ["spring\u{7}", "spring", repeat("f", 100), ""].values()) {
+  let sent = Input.normalize({ plain("x") with funnel = ?name }, ORIGIN);
+  assert Input.funnel(name) == sent.notification.funnel
 };
 
 // An empty title goes out blank, and is counted.
@@ -115,8 +127,7 @@ do {
 
   switch (result.notification.body) {
     case (?body) {
-      assert body.size() == Input.BODY_LIMIT;
-      assert Text.endsWith(body, #char '…')
+      assert body == repeat("b", Input.BODY_LIMIT)
     };
     case null assert false
   };

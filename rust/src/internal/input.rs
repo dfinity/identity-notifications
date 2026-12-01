@@ -28,8 +28,6 @@ pub const LONGEST_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// the pull that reads it.
 pub const METADATA_DEPTH_LIMIT: usize = 8;
 
-const ELLIPSIS: char = '…';
-
 /// Something `normalize` fixed, or dropped because it could not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
@@ -303,6 +301,12 @@ fn path_or_url(given: String, origin: &str, issues: &mut Vec<Issue>) -> Option<S
     Some(stored)
 }
 
+/// The funnel `send` counts a notification labelled `name` in, so forgetting
+/// the name an app sent finds the row it was counted in.
+pub fn funnel(name: &str) -> Option<String> {
+    funnel_name(name.to_string(), &mut Vec::new())
+}
+
 /// A stored path joined to `origin`, the frontend it is on.
 pub fn absolute(origin: &str, path: &str) -> String {
     format!("{}{path}", origin.trim_end_matches('/'))
@@ -354,7 +358,8 @@ fn lifetime(expires_in: Option<Duration>, issues: &mut Vec<Issue>) -> Duration {
     }
 }
 
-/// `text` cut to `limit` characters, the last of them "…", where it is longer.
+/// `text` cut to its first `limit` characters, where it is longer. No
+/// ellipsis is added: the system that shows it adds its own.
 fn cut(
     text: String,
     limit: usize,
@@ -377,9 +382,7 @@ fn cut(
 }
 
 fn shortened(text: &str, limit: usize) -> String {
-    let mut shortened: String = text.chars().take(limit - 1).collect();
-    shortened.push(ELLIPSIS);
-    shortened
+    text.chars().take(limit).collect()
 }
 
 /// Whether every value in a map nests no deeper than `levels`. Stops at the
@@ -498,14 +501,36 @@ mod tests {
     }
 
     #[test]
-    fn a_long_title_is_cut_at_a_character_with_an_ellipsis() {
+    fn a_long_title_is_cut_at_a_character() {
         let result = titled(&"🍝".repeat(200));
 
-        assert_eq!(result.notification.title.chars().count(), TITLE_LIMIT);
-        assert!(result.notification.title.ends_with("🍝…"));
+        assert_eq!(result.notification.title, "🍝".repeat(TITLE_LIMIT));
         assert_eq!(kinds(&result), vec![ErrorKind::TitleTooLong]);
         assert_eq!(result.issues[0].detail, "200 characters, cut to 128");
         assert!(titled(&"x".repeat(TITLE_LIMIT)).issues.is_empty());
+    }
+
+    #[test]
+    fn a_long_blank_title_is_cut_and_still_counted_empty() {
+        let result = titled(&" ".repeat(200));
+
+        assert_eq!(result.notification.title, " ".repeat(TITLE_LIMIT));
+        assert_eq!(
+            kinds(&result),
+            vec![ErrorKind::TitleTooLong, ErrorKind::TitleEmpty]
+        );
+    }
+
+    #[test]
+    fn forgetting_a_funnel_names_the_row_send_counted_in() {
+        for name in ["spring\u{7}", "spring", &"f".repeat(100), ""] {
+            let sent = normalized(Notification {
+                title: "x".into(),
+                funnel: Some(name.to_string()),
+                ..Default::default()
+            });
+            assert_eq!(funnel(name), sent.notification.funnel, "{name:?}");
+        }
     }
 
     #[test]
@@ -556,8 +581,7 @@ mod tests {
         });
         let body = result.notification.body.clone().unwrap();
 
-        assert_eq!(body.chars().count(), BODY_LIMIT);
-        assert!(body.ends_with('…'));
+        assert_eq!(body, "b".repeat(BODY_LIMIT));
         assert_eq!(kinds(&result), vec![ErrorKind::BodyTooLong]);
         assert_eq!(titled("x").notification.body, None);
     }

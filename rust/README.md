@@ -78,8 +78,9 @@ from `from` replaces that notification instead of stacking another beside it.
 
 `send` never refuses a notification for what is in it. Input that does not fit
 is fixed and the notification goes out: a title is one line of at most 128
-characters, a body at most 1024, a funnel at most 64, longer text is cut with
-"…", and control characters and bidi overrides are removed. A url is best given
+characters, a body at most 1024, a funnel at most 64, longer text is cut (the
+system showing it adds its own ellipsis), and control characters and bidi
+overrides are removed. A url is best given
 as a path such as `/chats/7`: the library joins it to `notification_origin`
 when a device pulls the content, so the app never needs its own origin. An
 absolute `https://` url is kept, for another frontend of the same derivation

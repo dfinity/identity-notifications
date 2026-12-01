@@ -83,12 +83,15 @@
 
 * `send` checks every field and fixes what does not fit rather than refusing
   the notification: a title is one line of at most 128 characters, a body at
-  most 1024, a url at most 2048, a funnel at most 64, longer text is cut with
-  "…", and control characters and bidi overrides are removed from every text
-  field. Line breaks, Unicode's line and paragraph separators included, become
-  spaces in a title and `\n` in a body. An empty title goes out blank. These bound what one call can store, so code that passes user
-  input straight through cannot push other notifications out with one large
-  body.
+  most 1024, a url at most 2048, a funnel at most 64, longer text is cut
+  without an ellipsis of its own (the system showing it adds one), and control
+  characters and bidi overrides are removed from every text field. Line
+  breaks, Unicode's line and paragraph separators included, become spaces in a
+  title and `\n` in a body. A blank title goes out blank. These bound what one
+  call can store, so code that passes user input straight through cannot push
+  other notifications out with one large body.
+* `forgetFunnel` cleans the name it is given as `send` cleans a funnel, so
+  the name the app sent finds its row.
 * A `url` is best given as a path, such as `/chats/7`: the library stores it
   and puts `notification_origin` in front of it when a device pulls the
   content, so the app never needs its own origin, and queued notifications

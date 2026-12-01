@@ -263,9 +263,13 @@ pub fn notification_opened(id: NotificationId) {
 }
 
 /// Drops a funnel's row. What it counted goes with it, and notifications still
-/// carrying it are counted in their hour alone.
+/// carrying it are counted in their hour alone. `name` is cleaned as `send`
+/// cleans [`Notification::funnel`], so the name the app sent finds its row.
 pub fn forget_funnel(name: &str) {
-    with_store(|store| store.forget_funnel(name));
+    let Some(name) = input::funnel(name) else {
+        return;
+    };
+    with_store(|store| store.forget_funnel(&name));
 }
 
 /// This notification no longer needs anyone's attention. One Internet
