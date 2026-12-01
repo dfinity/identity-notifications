@@ -60,7 +60,8 @@
   --shadow-lg: 0 12px 40px rgb(15 23 42 / 0.18);
 
   /* Grow with the window, so a large screen does not look sparse. */
-  --sidebar-w: clamp(280px, 22vw, 360px);
+  --sidebar-w: clamp(240px, 20vw, 340px);
+  --channels-w: clamp(220px, 17vw, 280px);
   --header-h: 56px;
   --gutter: 16px;
   --send: 34px;
@@ -111,14 +112,13 @@
   }
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 60rem) {
   :root {
     --gutter: 20px;
     --header-h: 64px;
     --avatar: 32px;
   }
 }
-
 
 /* ===== Base ===== */
 
@@ -289,21 +289,24 @@ button:disabled {
 }
 
 /* A wide window has a rail down the left with your account at its foot, the
-   chat, and the people at the right. The rail and the people share one
-   colour and the chat has its own: the colours divide them, not lines. */
+   channels, the chat, and the people at the right. The rail, the channels
+   and the people share one colour and the chat has its own: the colours
+   divide them, not lines. */
 .rail {
   display: none;
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 60rem) {
   html,
   .app {
     background: var(--surface);
   }
 
   .app {
-    grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--sidebar-w);
-    grid-template-areas: "rail chat side";
+    grid-template-columns:
+      var(--rail-w) var(--channels-w) minmax(0, 1fr)
+      var(--sidebar-w);
+    grid-template-areas: "rail channels chat side";
   }
 
   .rail {
@@ -422,14 +425,18 @@ button:disabled {
     background: var(--bg);
   }
 
+  .channels {
+    grid-area: channels;
+  }
+
   .sidebar {
     grid-area: side;
   }
 
-  /* Sign out, at the foot of the account menu. */
-  .menu > .btn {
-    width: 100%;
-    margin-top: var(--space-4);
+  .channels-open,
+  .chat-cover,
+  .sheet-handle {
+    display: none;
   }
 }
 
@@ -502,11 +509,48 @@ button:disabled {
 }
 
 .room {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+}
+
+.room-name .hash {
+  margin-right: 2px;
+  color: var(--subtle);
+}
+
+/* On a phone the whole title opens the people, not only the line under it. */
+.people-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.channels-open {
+  position: relative;
+  flex-shrink: 0;
+  margin-left: calc(-1 * var(--space-2));
+  color: var(--text);
+}
+
+.channels-open .icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* Something unread in another channel. */
+.dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
 }
 
 .room-name {
@@ -543,6 +587,12 @@ button:disabled {
   color: var(--text);
 }
 
+.summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .people-open .icon {
   width: 14px;
   height: 14px;
@@ -552,7 +602,7 @@ button:disabled {
   display: none;
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 60rem) {
   .room-name {
     font-size: var(--text-lg);
   }
@@ -609,7 +659,7 @@ button:disabled {
   display: none;
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 60rem) {
   .account-btn {
     padding: 3px var(--space-2) 3px 3px;
   }
@@ -804,7 +854,7 @@ time {
   overflow-wrap: anywhere;
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 60rem) {
   .bubble {
     /* About 80 characters at most, so long messages stay readable. */
     max-width: min(70%, 40rem, calc(100% - var(--aside-room)));
@@ -1219,7 +1269,133 @@ time {
   }
 }
 
-/* ===== People sidebar (a drawer on small screens) ===== */
+/* ===== The channels ===== */
+
+.channels {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  min-height: var(--header-h);
+  padding: 0 var(--space-3) 0 var(--space-4);
+}
+
+.panel-head h2 {
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.create {
+  flex-shrink: 0;
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.create .field-row input {
+  background: var(--raised);
+}
+
+.channel-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 var(--space-2) max(var(--space-3), env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.channel-list > .sk-line {
+  flex: none;
+  margin: 10px var(--space-2);
+}
+
+.list-title {
+  margin: var(--space-3) var(--space-2) var(--space-1);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}
+
+.list-title:first-child {
+  margin-top: 0;
+}
+
+.channel-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  border-radius: var(--radius-md);
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.channel-row:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.channel-row[aria-current="page"] {
+  background: var(--pressed);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.channel-row.has-unread {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.channel-row .hash {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  color: var(--subtle);
+}
+
+.channel-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.unread {
+  min-width: 20px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--on-accent);
+  background: var(--accent);
+  border-radius: var(--radius-full);
+}
+
+@media (pointer: coarse) {
+  .channel-row {
+    padding-block: 10px;
+  }
+}
+
+/* ===== People sidebar (a sheet on small screens) ===== */
 
 .sidebar {
   display: flex;
@@ -1368,8 +1544,23 @@ time {
   user-select: all;
 }
 
+.sidebar-foot {
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.sidebar-foot:has(.leave[hidden]) {
+  display: none;
+}
+
+.leave {
+  width: 100%;
+  color: var(--danger);
+}
+
 .stats-panel {
   flex-shrink: 0;
+
   max-height: 60%;
   display: flex;
   flex-direction: column;
@@ -1472,27 +1663,92 @@ time {
   display: none;
 }
 
-@media (max-width: 47.99rem) {
+@media (max-width: 59.99rem) {
+  /* The people rise from the bottom as a sheet. */
   .sidebar {
     position: fixed;
-    top: 0;
+    left: 0;
     right: 0;
     bottom: 0;
     z-index: 20;
-    width: min(340px, 88vw);
-    border-left: 0;
+    max-height: min(75dvh, 560px);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     box-shadow: var(--shadow-lg);
-    transform: translateX(100%);
+    transform: translateY(100%);
     visibility: hidden;
     transition:
-      transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      visibility 0s linear 220ms;
+      transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      visibility 0s linear 240ms;
   }
 
   .drawer-open .sidebar {
     transform: none;
     visibility: visible;
-    transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .sheet-handle {
+    flex-shrink: 0;
+    width: 36px;
+    height: 4px;
+    margin: var(--space-2) auto 0;
+    border-radius: var(--radius-full);
+    background: var(--border-focus);
+  }
+
+  .sidebar .sidebar-head {
+    min-height: 48px;
+    padding-top: 0;
+  }
+
+  /* The channels lie under the chat, which moves aside to show them, all of
+     it at once, as a page pushed along rather than a drawer laid over it. */
+  .channels {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(84vw, 320px);
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .showing-channels {
+    --reveal: min(84vw, 320px);
+  }
+
+  .chat {
+    position: relative;
+    z-index: 1;
+    background: var(--bg);
+    transform: translateX(var(--reveal, 0px));
+    transition:
+      transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 260ms;
+    touch-action: pan-y;
+  }
+
+  /* The shadow alone is lost on a dark background, so a hairline joins it. */
+  .showing-channels .chat,
+  .dragging .chat {
+    box-shadow:
+      var(--shadow-lg),
+      -1px 0 0 var(--border);
+  }
+
+  .dragging .chat {
+    transition: none;
+  }
+
+  /* Over the strip of chat left in view: a tap there closes the channels. */
+  .chat-cover {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+  }
+
+  .showing-channels .chat-cover {
+    display: block;
   }
 
   .close {
@@ -1517,6 +1773,12 @@ time {
 }
 
 /* ===== Account menu ===== */
+
+/* Sign out, at the foot of the account menu. */
+.menu > .btn {
+  width: 100%;
+  margin-top: var(--space-4);
+}
 
 .menu {
   position: fixed;
@@ -1636,15 +1898,19 @@ time {
 
 /* Signed out, an invitation to sign in takes the composer's place, under a
    deeper fade of the last messages. */
-.join {
+.join,
+.join-channel {
   display: none;
 }
 
-.chat.signed-out .compose {
+.chat.signed-out .compose,
+.chat.not-member .compose {
   display: none;
 }
 
-.chat.signed-out .join {
+/* Signed in but not in the open channel: an invitation to join it. */
+.chat.signed-out .join,
+.chat.not-member .join-channel {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1669,7 +1935,12 @@ time {
   font-size: var(--text-md);
 }
 
-.chat.signed-out .timeline::after {
+.join-channel .btn {
+  margin-top: var(--space-3);
+}
+
+.chat.signed-out .timeline::after,
+.chat.not-member .timeline::after {
   height: 96px;
   opacity: 1;
 }
@@ -1747,7 +2018,7 @@ time {
   display: none;
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 60rem) {
   .install-label {
     display: inline;
   }
@@ -1771,18 +2042,20 @@ time {
 /* An installed window has no title bar of its own: Chrome's buttons and, on
    Windows and Linux, the window controls sit in the people panel's header,
    and the headers and the rail drag the window. */
-@media (display-mode: window-controls-overlay) and (min-width: 48rem) {
+@media (display-mode: window-controls-overlay) and (min-width: 60rem) {
   :root {
     --rail-w: max(calc(46px + 2 * var(--gutter)), env(titlebar-area-x, 0px));
   }
 
   .rail,
+  .panel-head,
   .chat-header,
   .sidebar-head {
     app-region: drag;
   }
 
   .rail button,
+  .panel-head button,
   .chat-header button,
   .sidebar-head button {
     app-region: no-drag;
@@ -1803,7 +2076,7 @@ time {
 
 /* A narrow installed window has no title bar of its own: the chat's header
    takes its place. */
-@media (display-mode: window-controls-overlay) and (max-width: 47.99rem) {
+@media (display-mode: window-controls-overlay) and (max-width: 59.99rem) {
   .chat-header,
   .sidebar-head {
     app-region: drag;

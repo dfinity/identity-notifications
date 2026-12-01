@@ -1,77 +1,118 @@
 # Notification chat
 
-One chat room, kept by this canister, which also serves the web page. Anyone
-signed in with Internet Identity may join. Every message notifies every other
-member through Internet Identity's notifications.
+A chat in channels, kept by this canister, which also serves the web page.
+There is a main channel, and anyone signed in with Internet Identity may
+create, join and leave public channels. Every message notifies the channel's
+other members through Internet Identity's notifications.
 
 ## Calling conventions
 
-- `join`, `leave`, `send`, `mark_read` and `claim_name` are updates and need
-  a signed caller: the anonymous principal is refused with `sign in first`.
-  The queries `room`, `notification_metrics`, `notification_config` and
-  `get_api_doc` take any caller; `read_up_to` answers for its caller.
-- Every timestamp (`joined_at`, `read_at`, `at`, `start`, `since`) is a `nat64` of
-  nanoseconds since the Unix epoch.
-- Text is UTF-8. A message is cut to its first 500 characters, a name to its
-  first 32; neither is refused for length.
+- `arrive`, `leave_all`, `create_channel`, `join`, `leave`, `send`,
+  `mark_read`, `looking_at` and `claim_name` are updates and need a signed
+  caller: the anonymous principal is refused with `sign in first`. The
+  queries `channels`, `channel`, `notification_stats`, `notification_config`
+  and `get_api_doc` take any caller; `channels` and `channel` answer the
+  caller's membership, unread count and read position, which are empty for
+  an anonymous one.
+- A channel is named by its id, a `nat64`. The main channel's is 0, and ids
+  are never reused.
+- Every timestamp (`created_at`, `expires_at`, `joined_at`, `newest_at`, `at`,
+  `read_up_to`, `start`, `since`) is a `nat64` of nanoseconds since the Unix
+  epoch.
+- Text is UTF-8. A message is cut to its first 500 characters, a channel's
+  name and a person's name to their first 32; none is refused for length.
 - Refusals are traps whose message is one of the quoted phrases below.
 
 ## Methods
 
-- `join : () -> ()` puts the caller in the room, which is what makes them a
-  recipient of what others send. Joining again changes nothing. Refused with
-  `the room is full` once 100 principals are in.
-- `leave : () -> ()` takes the caller out, which is what stops the
-  notifications. Nothing happens for a caller who is not in.
-- `send : (text) -> ()` posts a message. Refused with `join the room first`
-  for a caller who is not in. It notifies every other member except one who
-  called `mark_read` in the last 10 seconds, who is looking at the room: the
-  title is the writer's name, or the ends of their principal without one; the
-  body is the text; the link is this app's origin; its metadata, which only the
-  recipient reads, is the map `{ sender: <the writer's principal as text> }`. Every member has one notification for
-  the room (key `messages`): a newer message replaces the one before it, still
+- `arrive : () -> ()` is called by the page on every sign-in. The first one
+  puts the caller in the main channel; later ones change nothing, so somebody
+  who left the main channel stays out of it.
+- `leave_all : () -> ()` takes the caller out of every channel, which is what
+  stops their notifications, dismisses the ones they still had, and forgets
+  their arrival, so their next `arrive` puts them in the main channel again.
+  The page calls it on sign-out.
+- `create_channel : (text) -> (nat64)` creates a public channel with the
+  caller as its first member and returns its id. The name is trimmed. Refused
+  with `a channel name needs at least one character` for a blank name, with
+  `a channel with that name exists` where one does, compared without regard
+  to case (the main channel is named `main`), and with `there are 50 channels
+already` while there are 50, the main one included.
+- `join : (nat64) -> ()` puts the caller in a channel, which is what makes
+  them a recipient of what others send there. Joining again changes nothing.
+  Refused with `no such channel`, or `the channel is full` once 100
+  principals are in.
+- `leave : (nat64) -> ()` takes the caller out of a channel and dismisses
+  their notification for it. Nothing happens for a caller who is not in.
+- `send : (nat64, text) -> ()` posts a message. Refused with `no such
+channel`, or `join the channel first` for a caller who is not in. It
+  notifies every other member except one whose page reported looking at the
+  channel in the last 10 seconds: the title is the writer's name, or the ends
+  of their principal without one, then `in #` and the channel's name; the body
+  is the text; the link opens the channel, at this app's origin, under `/c/`
+  and the id, or at the root for the main channel; its metadata, which only
+  the recipient reads, is the map `{ sender: <the writer's principal as text>,
+channel: <the channel's id as text>, name: <the writer's name, where they
+claimed one> }`. Every member has one notification per channel (key
+  `channel-` and the id): a newer message replaces the one before it, still
   undelivered or already shown. It is worth delivering for a day.
-- `mark_read : (opt nat64) -> ()` says the caller has read up to the message
-  at that time, or up to now where it is null. It becomes their read position,
-  which never moves back. Their notification for the room is dismissed unless
-  a message from somebody else came in after it. The call's time becomes the
-  member's `read_at`. The page calls it while it has focus and is scrolled to
-  the end, and every 5 seconds while it is visible, has focus and had input in
-  the last minute, with its read position where nothing new was read.
-- `read_up_to : () -> (nat64) query` returns the caller's read position: the
-  time of the newest message they have read, zero for none. Messages from
-  others after it are unread, on every device of theirs.
+- `mark_read : (nat64, opt nat64) -> ()` says the caller has read the
+  channel up to the message at that time, or up to now where it is null. It
+  becomes their read position there, which never moves back. Their
+  notification for the channel is dismissed unless a message from somebody
+  else came in after it. Nothing is recorded for a caller who is not in the
+  channel. The page calls it while it has focus and is scrolled to the end.
+- `looking_at : (nat64) -> ()` says the caller's page shows the channel, so
+  a message there in the next 10 seconds does not notify them. The page calls
+  it every 5 seconds while it is visible, has focus and had input in the last
+  minute. Nothing is recorded for a caller who is not in the channel.
 - `claim_name : (text) -> (text)` names the caller, replacing any name they
   had, and returns the name given: as written when nobody else holds it,
   otherwise the first free one of `name_1`, `name_2`, … Names are compared
   without regard to case. Refused with `a name needs at least one character`
   for blank input. A name is kept until the caller claims another.
-- `room : () -> (Room) query` returns the members with when they joined and
-  last read the room, the
-  newest 100 messages oldest first (`from`, `at`, `text`), and `names`: the
-  claimed names of the members and of whoever wrote a message still shown.
-  Nothing announces a new message to a caller; read the room again (the page
-  reads it every three seconds).
-- `notification_metrics : () -> (Metrics) query` returns the notification
-  library's delivery counts per hour (`queued`, `accepted`, `received`,
-  `opened`, `dropped`, `deferred`), the backlog waiting to be accepted, and
-  the last misconfiguration it noted, which stays noted after a fix.
+- `channels : () -> (vec ChannelSummary) query` returns every channel, the
+  main one first, then the newest first: its name, when it was created and
+  when it is deleted (null for the main channel), how many members it has,
+  when its newest message was sent, whether the caller is in it, and how many
+  messages from others came in after the caller's read position there.
+- `channel : (nat64) -> (opt ChannelView) query` returns one channel, or null
+  for one that does not exist or no longer does: its members with when they
+  joined, the newest 100 messages oldest first (`from`, `at`, `text`),
+  `names`, the claimed names of the members and of whoever wrote a message
+  still shown, and `read_up_to`, the caller's read position, zero for none.
+  Nothing announces a new message to a caller; read the channel again (the
+  page reads it every three seconds).
+- `notification_stats : () -> (NotificationStats) query` returns what the
+  notification library's metrics say about delivery: the counts per hour and
+  per funnel (`queued`, `accepted`, `received`, `opened`, `dropped`,
+  `deferred`), how often each kind of error happened each hour, the backlog
+  waiting to be accepted, and the last misconfiguration it noted, which stays
+  noted after a fix. It leaves out the library's recent errors, which name
+  recipients and quote notifications.
 - `notification_config : () -> (NotificationConfig) query` returns the origin
   notifications are sent for and the Internet Identity canister they go
   through, each null where unset. While either is unset, every send is
   counted and dropped.
-- `http_request` serves the page, its service worker (`/sw.js`), its web app
-  manifest and icons, and the `/.well-known/` files.
+- `http_request` serves the page (also for every path under `/c/`), its
+  service worker (`/sw.js`), its web app manifest and icons, and the
+  `/.well-known/` files.
 - `_internet_identity_notification_content`, `_received` and `_opened` exist
   for Internet Identity alone, which signs its calls; any other caller gets
   null or nothing.
 
 ## What persists and what can be undone
 
-- A message cannot be edited or deleted. It leaves the room once 100 newer
-  ones have arrived.
-- A canister upgrade keeps the room (members and messages), the names, the
-  read positions and the notification library's state.
+- A channel other than the main one is deleted, with its messages and
+  members, 24 hours after it was created. A message in the main channel is
+  deleted 24 hours after it was sent. The canister deletes them hourly, and
+  before every call that changes a channel, so a channel can be listed up to an hour past its
+  `expires_at`, but never joined or written to then. Deleting a channel
+  dismisses its members' notifications for it.
+- A message cannot be edited or deleted. It also leaves its channel once 100
+  newer ones have arrived there.
+- A canister upgrade keeps the channels (members, messages, read positions),
+  the names, who has arrived, and the notification library's state.
 - There are no fees, tokens or transfers: no call costs the caller anything
   beyond the call itself.
 
@@ -81,5 +122,6 @@ A member is notified only where they allowed this app to notify them in
 Internet Identity, on a browser registered for push, and only while the
 canister is configured as `notification_config` reports. Where the page's
 service worker is subscribed, it shows the notification with the writer's
-avatar and a reply field, and sends a reply as the signed-in user (`send`, then
-`mark_read`). What became of each notification is in `notification_metrics`.
+avatar and a reply field, and sends a reply as the signed-in user to the
+notification's channel (`send`, then `mark_read`). What became of the
+notifications is in `notification_stats`.

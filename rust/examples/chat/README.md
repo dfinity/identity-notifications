@@ -1,81 +1,90 @@
 # Notification chat
 
-The smallest app that notifies through Internet Identity: one room, and every
-message in it notifies everyone else who has joined. It exists to try the
-notifications feature end to end, from the consent screen to the push and to
-the click that brings the user back.
+A chat in channels that notifies through Internet Identity, built on this
+library. It is deployed at
+**<https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net>**: sign in there to try the
+notifications end to end, from the consent screen to the push and to the
+click that brings you back.
 
-It is a project of its own inside this repository (its own Cargo workspace,
-`package.json` and `icp.yaml`), so it can be moved out as it stands.
+It is one canister that keeps the chat and serves its own certified
+frontend, a member of this repository's Rust workspace that uses the library
+by path.
 
 ## What it does
 
 - **Sign in** signs in with Internet Identity over ICRC-25 and, as part of the
   same ceremony, asks whether this app may notify the user
   (`requestNotificationConsent`) and what they are called (`requestAttributes`
-  for `name`). Allowing registers the browser for Web Push. Once signed in, the
-  identity joins the room. **Sign out** leaves it.
+  for `name`). Allowing registers the browser for Web Push. The first sign-in
+  puts the identity in the main channel. **Sign out** leaves every channel,
+  which is what stops the notifications.
+- **Channels.** There is a main channel, and anyone signed in can create a
+  public channel, which anyone can join and leave; the main one can be left
+  too. A channel is deleted, with its messages, 24 hours after it is created,
+  and a message in the main channel 24 hours after it is sent; an hourly
+  timer deletes them. A channel holds 100 members and its newest 100
+  messages, of up to 500 characters each. There are at most 50 channels, with
+  unique names of up to 32 characters. A channel that is deleted while it is
+  open sends the page to the main channel.
 - **Names.** A name Internet Identity hands over at sign-in is claimed for the
   identity; an identity without one (a passkey alone carries none) can claim
-  one from the menu under its name in the header, and either can change it
-  later. Names are unique among the names claimed, compared without regard to
-  case: a second Alice becomes `Alice_1`, a third `Alice_2`. Everywhere a name
-  is shown, hovering over it shows the principal, and somebody without a name
-  is shown as their principal's ends. Names, the room and read positions
-  all survive an upgrade.
-- **Send** stores the message and notifies every other member not looking at
-  the room (one who read it in the last 10 seconds) through the
-  [`identity-notifications`](https://crates.io/crates/identity-notifications)
-  library. The notification's title is the writer's name, its body is the
-  message, and its link is this app's origin, so acting on it opens the app.
-  Its metadata carries the writer's principal as `sender`, from which the service worker draws
-  the writer's avatar as the notification's icon. Every notification carries
-  the key `messages`, so each member has one notification for the room, which the newest message replaces, and it is
-  worth delivering for a day. Reading the room to its end, with the page in
-  focus, calls `mark_read` with the newest message read: the canister keeps
-  that as the member's read position, records when they read, and dismisses
-  the notification unless a newer message came in. While the page is
-  visible, has focus and had input in the last minute, it reports a read
-  every 5 seconds, so a member looking at the room is not notified.
-- **Unread.** Messages from others since the read position are counted in the
-  page title and on the installed app's icon (`navigator.setAppBadge`), the
-  same on every device of the member. The service worker shows every
-  notification the canister sends, and sets a dot on the icon for one it
-  shows.
+  one from the menu under its name, and either can change it later. Names are
+  unique among the names claimed, compared without regard to case: a second
+  Alice becomes `Alice_1`, a third `Alice_2`. Everywhere a name is shown,
+  hovering over it shows the principal, and somebody without a name is shown
+  as their principal's ends.
+- **Send** stores the message and notifies every other member of the channel
+  not looking at it through the library. The notification's title is the
+  writer's name and the channel, its body is the message, and its link opens
+  the channel. Its metadata carries the writer's principal, name and the
+  channel, from which the service worker draws the writer's avatar as the
+  notification's icon and sends a reply. Every notification about a channel
+  carries the same key, so each member has one notification per channel,
+  which the newest message replaces, and it is worth delivering for a day.
+- **Not notifying someone who is looking.** While the page is visible, has
+  focus and had input in the last minute, it calls `looking_at` for the open
+  channel every 5 seconds, and a member who did so in the last 10 seconds is
+  not notified of a message there. Reading a channel to its end, with the
+  page in focus, calls `mark_read` with the newest message read: the canister
+  keeps that as the member's read position there and dismisses the
+  notification unless a newer message came in. Both record only for members
+  of that channel.
+- **Unread.** Messages from others since the read position are counted beside
+  each channel, in the page title and on the installed app's icon
+  (`navigator.setAppBadge`), the same on every device of the member. The
+  service worker shows every notification the canister sends, and sets a dot
+  on the icon for one it shows.
 - **Notifications on this device.** The app shows its notifications from its
-  own service worker (`src/sw.ts`, served as `/sw.js`), with the writer's
-  avatar, the app's badge and a reply field: a reply is sent from the service worker as the
-  signed-in user, and where it cannot be, the app opens with the reply in the
-  composer. After sign-in, a banner offers "Get notifications on this device",
-  and the menu under the user's name has an "Allow notifications" toggle,
-  which acts on all the user's devices; one device is silenced in its own
-  system settings. A reply on the notification is shown under the message,
-  the last three of them. In an app
-  installed from Safari, both offer "Only receive notifications in this app"
-  where Internet Identity's own delivery would show each notification twice.
-- **Installable.** `src/public/manifest.webmanifest` and the icons beside it
-  let users install the app, from the canister's own origin. An Install
-  button in the header opens Chrome's or Edge's install prompt, and in Safari
-  shows the steps instead. The installed app uses the app's colors behind the
-  system bars and on its launch screen (`src/public/splash/` holds iOS's,
-  one per screen size), and on the desktop draws its header in the title bar.
-- The **conversation** fills the window and is the only thing that scrolls:
-  messages are grouped by sender and day, it opens at the newest, follows
-  new ones while you are at the end and otherwise keeps your place behind a
-  "New messages" pill. Your own messages show whether they are sending, sent,
-  or not sent (with a retry). The **people** in the room are listed beside
-  it, or, below 768px, in a drawer opened from the header. The page reads
-  the room every few seconds.
-- **Notification stats**, at the foot of the people list, opens a panel that
-  says what the canister is configured to send for and through, warns when
-  this page or the Internet Identity it signs in with do not match, and shows
-  the library's delivery funnel: how many notifications were queued, accepted
-  by Internet Identity, shown by a browser, and acted on, plus what was
-  dropped or deferred and the backlog waiting to be sent.
-
-Anyone signed in can join. The room holds 100 members and the 100 newest
-messages. It lives on the heap and is written to stable memory for an
-upgrade.
+  own service worker (`frontend/sw.ts`, served as `/sw.js`), with the writer's
+  avatar, the app's badge and a reply field: a reply is sent from the service
+  worker as the signed-in user to the notification's channel, and where it
+  cannot be, the app opens there with the reply in the composer. After
+  sign-in, a banner offers "Get notifications on this device", and the
+  notifications switch acts on all the user's devices; one device is silenced
+  in its own system settings. In an app installed from Safari, both offer
+  "Only receive notifications in this app" where Internet Identity's own
+  delivery would show each notification twice.
+- **Installable.** `frontend/public/manifest.webmanifest` and the icons beside
+  it let users install the app, from the canister's own origin. The installed
+  app uses the app's colours behind the system bars and on its launch screen
+  (`frontend/public/splash/` holds iOS's, one per screen size), and on the
+  desktop draws its header in the title bar.
+- **Layout.** A wide window shows the channels on the left and the people in
+  the open channel on the right, beside the conversation. On a phone the
+  conversation fills the screen: a horizontal swipe pushes it aside to show
+  the channels underneath, and tapping the channel's title raises the people
+  as a sheet. Messages are grouped by sender and day; the list opens at the
+  newest, follows new ones while you are at the end and otherwise keeps your
+  place behind a "New messages" pill.
+- **Notification stats** opens a panel that says what the canister is
+  configured to send for and through, warns when this page or the Internet
+  Identity it signs in with do not match, and shows the delivery funnel: how
+  many notifications were queued, accepted by Internet Identity, shown by a
+  browser, and acted on, plus what was dropped or deferred and the backlog
+  waiting to be sent, and how many errors the library counted. The
+  canister's `notification_stats` returns what the library's metrics derive
+  (the hourly and per-funnel counts and errors by kind), never the metrics as
+  they are, whose recent errors hold recipients and what was sent.
 
 ## Service discoverability
 
@@ -101,8 +110,8 @@ so an agent can find and use it:
   means. Its absence is a certified 404, as for any path the canister does
   not have, so a gateway passes it on as one rather than refusing an
   uncertified answer as a 503.
-- The optional query layer (`schema` and `execute`) is not implemented: the
-  room is small enough to read whole.
+- The optional query layer (`schema` and `execute`) is not implemented: a
+  channel is small enough to read whole.
 
 To check a deployment:
 
@@ -114,37 +123,37 @@ icp canister call notification_chat get_api_doc '()' -e ic
 
 ## Layout
 
-| Path         | What it is                                                                         |
-| ------------ | ---------------------------------------------------------------------------------- |
-| `lib.rs`     | The canister: the room's methods, the notification endpoints, and the frontend.    |
-| `room.rs`    | The room itself, as plain state with unit tests.                                   |
-| `names.rs`   | The rule that keeps claimed names unique, with unit tests.                         |
-| `api_doc.md` | What `get_api_doc` returns: the interface's semantics, for an agent.               |
-| `chat.did`   | The Candid interface, exported from the code (`BLESS=1 cargo test` rewrites it).   |
-| `src/`       | The frontend: one page, its script, its service worker (`sw.ts`), a stylesheet.    |
-| `build.sh`   | Builds the frontend into `dist/`, then the canister into `notification_chat.wasm`. |
+| Path              | What it is                                                                       |
+| ----------------- | -------------------------------------------------------------------------------- |
+| `src/lib.rs`      | The canister: its methods, the notification endpoints, and the frontend.         |
+| `src/channels.rs` | The channels themselves, as plain state with unit tests.                         |
+| `src/names.rs`    | The rule that keeps claimed names unique, with unit tests.                       |
+| `api_doc.md`      | What `get_api_doc` returns: the interface's semantics, for an agent.             |
+| `chat.did`        | The Candid interface, exported from the code (`BLESS=1 cargo test` rewrites it). |
+| `frontend/`       | The page, its script, its service worker (`sw.ts`), a stylesheet.                |
+| `vendor/`         | The `@icp-sdk/auth` build the page signs in with, as a tarball.                  |
+| `build.sh`        | Builds the frontend into `dist/`, then the canister into `chat.wasm`.            |
 
 ## Building
 
-Requirements: the Rust toolchain pinned in `rust-toolchain.toml` (rustup picks
-it up), [`ic-wasm`](https://github.com/dfinity/ic-wasm) 0.8.5, and the Node
-version in `.node-version`.
+Requirements: the Rust toolchain, [`ic-wasm`](https://github.com/dfinity/ic-wasm)
+0.8.5, and the Node version in `.node-version`.
 
 ```bash
 ./build.sh
 ```
 
 The canister embeds `dist/` at compile time, so the frontend has to be built
-before any `cargo` command, `cargo test` included.
+before any `cargo` command that compiles it, `cargo test -p chat-example`
+included. CI does the same.
 
-Checks:
+Checks, from here:
 
 ```bash
 npm run check          # tsc
 npm run format-check   # prettier
-cargo fmt --all --check
-cargo clippy --all-targets -- -D clippy::all -D warnings
-cargo test
+cargo clippy -p chat-example --all-targets -- -D warnings
+cargo test -p chat-example
 ```
 
 ## Deploying
@@ -154,7 +163,7 @@ read by the notification library:
 
 - `notification_sender`: the Internet Identity canister it sends through, and
   whose signed caller info it trusts when it serves a notification's content.
-  Mainnet's by default.
+  The deployed app uses the staging deployment's, `fgte5-ciaaa-aaaad-aaatq-cai`.
 - `notification_origin`: this app's own origin, exactly as the browser reaches
   it. It names the canister, so it is only known once the canister exists.
 
@@ -163,50 +172,36 @@ So a first deployment to mainnet (`-e ic`) is two deploys:
 ```bash
 icp deploy -e ic        # creates the canister; nothing is sent yet
 icp canister status notification_chat -e ic --id-only
-# put https://<id>.icp0.io into notification_origin in icp.yaml
+# put https://<id>.icp.net into notification_origin in icp.yaml
 icp deploy -e ic
 ```
 
 Until the origin is set, the stats panel says so and every notification is
-dropped. The canister serves
-`/.well-known/ii-notification-senders` naming itself, which is how Internet
-Identity learns it may send for that origin.
+dropped. The canister serves `/.well-known/ii-notification-senders` naming
+itself, which is how Internet Identity learns it may send for that origin.
 
 ### Pointing at another Internet Identity
 
-The frontend signs in with mainnet's Internet Identity (`https://id.ai/authorize`,
-`rdmx6-jaaaa-aaaaa-aaadq-cai`), and the canister sends through the same one.
-Both halves have to name the same deployment, or consent given at one is
-unknown to the other; the stats panel says so when they differ. To use another
-one, for instance the staging deployment at `https://beta.id.ai`, whose
-backend canister is `fgte5-ciaaa-aaaad-aaatq-cai`:
+The canister sends through the Internet Identity in `notification_sender`,
+and the page signs in with the one `.env` names (`VITE_II_URL`, its authorize
+URL, and `VITE_II_CANISTER_ID`), which Vite reads at build time. Both name the
+staging deployment at `https://beta.id.ai`, as the deployed app does; without
+`.env` the page signs in with mainnet's (`https://id.ai/authorize`,
+`rdmx6-jaaaa-aaaaa-aaadq-cai`). Both halves have to name the same deployment,
+or consent given at one is unknown to the other; the stats panel says so when
+they differ. To use another one, put its backend canister into
+`notification_sender` and into `VITE_II_CANISTER_ID`, and its frontend's URL
+plus `/authorize` into `VITE_II_URL`.
 
-1. Put its backend canister into `notification_sender` in `icp.yaml`.
-2. Build the frontend with the same canister and that instance's authorize URL,
-   which is its frontend's URL plus `/authorize`. The build runs inside
-   `icp deploy`, so the variables go on that command:
-
-   ```bash
-   VITE_II_URL=https://beta.id.ai/authorize \
-   VITE_II_CANISTER_ID=fgte5-ciaaa-aaaad-aaatq-cai \
-   icp deploy -e ic
-   ```
-
-   Or keep them in a `.env` file next to `package.json`, which Vite reads and
-   git ignores.
-
-The instance must have notifications enabled (`notifications_enabled`, and the
-frontend's push flag), or sign-in works but every consent request is refused.
+The instance must have notifications enabled, or sign-in works but every
+consent request is refused.
 
 ## Local development
 
 `icp network start` and `icp deploy` work as for any canister, and the page is
 served at `http://<canister-id>.localhost:8000`. Nothing can be sent without an
-Internet Identity to send through: one from this repository deployed on the
-same network, with `notifications_enabled` and the two
-`notifications_allow_insecure_*` flags set so that an `http://` origin and a
-local push relay are accepted. The Playwright fixtures under
-`src/frontend/tests/e2e-playwright/fixtures/notifications` show that setup.
+Internet Identity to send through: one deployed on the same network, with
+notifications enabled and an `http://` origin and a local push relay allowed.
 
 `npm run dev` serves the frontend on <http://localhost:8082> and forwards `/api`
 to the replica (`REPLICA_URL`, default `http://127.0.0.1:8000`); tell it which

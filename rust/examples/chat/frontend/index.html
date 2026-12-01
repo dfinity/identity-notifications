@@ -238,12 +238,12 @@
     <meta
       name="theme-color"
       content="#f6f7f9"
-      media="(prefers-color-scheme: light) and (min-width: 48rem)"
+      media="(prefers-color-scheme: light) and (min-width: 60rem)"
     />
     <meta
       name="theme-color"
       content="#14171c"
-      media="(prefers-color-scheme: dark) and (min-width: 48rem)"
+      media="(prefers-color-scheme: dark) and (min-width: 60rem)"
     />
     <meta
       name="theme-color"
@@ -293,11 +293,70 @@
         </button>
         <div id="rail-actions" class="rail-actions"></div>
       </nav>
+      <aside id="channels" class="channels" aria-label="Channels">
+        <div class="panel-head">
+          <h2>Channels</h2>
+          <button
+            id="create-open"
+            class="icon-btn"
+            type="button"
+            aria-label="New channel"
+            title="New channel"
+            aria-controls="create"
+            aria-expanded="false"
+            hidden
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+        </div>
+        <form id="create" class="create" hidden>
+          <label class="visually-hidden" for="channel-name">Channel name</label>
+          <div class="field-row">
+            <input
+              id="channel-name"
+              type="text"
+              placeholder="Channel name"
+              maxlength="32"
+              autocomplete="off"
+            />
+            <button id="create-btn" class="btn primary" type="submit" disabled>
+              Create
+            </button>
+          </div>
+          <p id="create-hint" class="hint">
+            Anyone can join it. It is deleted, with its messages, 24 hours after
+            you create it.
+          </p>
+        </form>
+        <nav id="channel-list" class="channel-list" aria-busy="true">
+          <span class="sk sk-line w-45"></span>
+          <span class="sk sk-line w-60"></span>
+          <span class="sk sk-line w-40"></span>
+        </nav>
+      </aside>
       <section id="chat" class="chat" aria-label="Conversation">
         <header class="chat-header">
           <div class="column header-row">
+            <button
+              id="channels-open"
+              class="icon-btn channels-open"
+              type="button"
+              aria-label="Channels"
+              aria-controls="channels"
+              aria-expanded="false"
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+              <span id="channels-dot" class="dot" hidden></span>
+            </button>
             <div class="room">
-              <h1 class="room-name">Notification chat</h1>
+              <h1 class="room-name">
+                <span class="hash" aria-hidden="true">#</span
+                ><span id="room-name">main</span>
+              </h1>
               <span id="people-summary" class="people-summary"
                 >Connecting…</span
               >
@@ -428,8 +487,18 @@
             <div id="join" class="join">
               <p class="join-title">Join the conversation</p>
               <p class="join-text">
-                Sign in with Internet Identity to write in this room.
+                Sign in with Internet Identity to write in this channel.
               </p>
+            </div>
+            <div id="join-channel" class="join-channel">
+              <p id="join-channel-title" class="join-title">Join #main</p>
+              <p class="join-text">
+                Read along, or join to write here and get notified of new
+                messages.
+              </p>
+              <button id="join-btn" class="btn primary" type="button">
+                Join channel
+              </button>
             </div>
             <form id="compose" class="compose">
               <label class="visually-hidden" for="text">Message</label>
@@ -457,9 +526,11 @@
             </form>
           </div>
         </footer>
+        <div id="chat-cover" class="chat-cover"></div>
       </section>
 
-      <aside id="people" class="sidebar" aria-label="People in the room">
+      <aside id="people" class="sidebar" aria-label="People in the channel">
+        <div class="sheet-handle" aria-hidden="true"></div>
         <div class="sidebar-head">
           <h2>People <span id="people-count" class="count"></span></h2>
           <button
@@ -487,6 +558,11 @@
             ><span class="sk sk-line w-55"></span>
           </li>
         </ul>
+        <div class="sidebar-foot">
+          <button id="leave" class="btn leave" type="button" hidden>
+            Leave channel
+          </button>
+        </div>
         <section class="stats-panel">
           <button
             id="stats-toggle"
@@ -535,7 +611,7 @@
         </button>
       </section>
       <form id="claim" class="claim" hidden>
-        <label for="name">Your name in the room</label>
+        <label for="name">Your name in the chat</label>
         <div class="field-row">
           <input
             id="name"

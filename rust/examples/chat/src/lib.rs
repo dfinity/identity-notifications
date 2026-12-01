@@ -1,13 +1,18 @@
-//! One chatroom, to try Internet Identity notifications end to end.
+//! A chat in channels, to try Internet Identity notifications end to end.
 //!
-//! Every message notifies everyone else in the room. Each member has one
-//! notification for the room, which the newest message replaces, and a read
-//! position that every device of theirs counts unread messages from. Members
-//! can claim a name, unique among the names claimed. The canister
-//! serves its own frontend, and lists itself as the one canister allowed to
-//! notify for its origin.
+//! There is a main channel everyone is put in on their first sign-in, and
+//! public channels anyone can create, join and leave. Every message notifies
+//! the channel's other members, except one whose page shows that channel.
+//! Each member has one notification per channel, which the newest message
+//! replaces, and a read position there that every device of theirs counts
+//! unread messages from. Channels are deleted a day after they are created,
+//! and messages in the main channel a day after they are sent. Members can
+//! claim a name, unique among the names claimed. The canister serves its own
+//! frontend, and lists itself as the one canister allowed to notify for its
+//! origin.
 
 use candid::{CandidType, Deserialize, Principal};
+use channels::{ChannelId, Channels, Deleted, Posted, Refused, MAIN};
 use ic_asset_certification::{Asset, AssetConfig, AssetEncoding, AssetFallbackConfig, AssetRouter};
 use ic_cdk::api::{canister_self, certified_data_set, data_certificate, msg_caller, time, trap};
 use ic_cdk::{init, post_upgrade, pre_upgrade, query, update};
@@ -15,32 +20,26 @@ use ic_http_certification::{HttpRequest, HttpResponse, StatusCode};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap};
 use identity_notifications as notifications;
-use identity_notifications::{Memories, Metrics, Notification, Value};
+use identity_notifications::{Bucket, Funnel, Memories, MisconfiguredSince, Notification, Value};
 use include_dir::{include_dir, Dir};
 use std::cell::RefCell;
 use std::time::Duration;
 
+mod channels;
 mod names;
-mod room;
-use room::{Refused, Room};
 
 type Memory = VirtualMemory<DefaultMemoryImpl>;
 
-/// What every message notification is about: the one room. A new message
-/// replaces the notification of the last, and reading the room dismisses it.
-const MESSAGES_KEY: &str = "messages";
-
-/// How long a message notification is worth delivering: a day, the most
-/// Internet Identity keeps one for. It carries the newest message, so a device
-/// that was offline still learns the room moved on.
-const MESSAGES_EXPIRY: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// The library's memories are 0 to 2 and 6; this app keeps out of them.
+/// The library's memories are 0 to 2 and 6. Memories 4 and 5 hold data this
+/// version does not read, so nothing here reuses them.
 const NAMES_MEMORY: MemoryId = MemoryId::new(3);
-/// The room, written out before an upgrade and read back after it.
-const ROOM_MEMORY: MemoryId = MemoryId::new(4);
-/// How far each member has read, by the time of the newest message read.
-const READ_MEMORY: MemoryId = MemoryId::new(5);
+/// The channels, written out before an upgrade and read back after it.
+const CHANNELS_MEMORY: MemoryId = MemoryId::new(7);
+/// Who has signed in before, so only a first sign-in joins the main channel.
+const ARRIVED_MEMORY: MemoryId = MemoryId::new(8);
+
+/// How often channels and main channel messages a day old are deleted.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 // The endpoints Internet Identity calls: the content of a notification this
 // canister sent, and the reports that one was shown and acted on.
@@ -62,7 +61,7 @@ const API_DOC: &str = include_str!("../api_doc.md");
 static ASSET_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/dist");
 
 thread_local! {
-    static ROOM: RefCell<Room> = RefCell::new(Room::default());
+    static CHANNELS: RefCell<Channels> = RefCell::new(Channels::new(0));
     static ASSETS: RefCell<AssetRouter<'static>> = RefCell::new(AssetRouter::new());
     static MEMORIES: RefCell<MemoryManager<DefaultMemoryImpl>> =
         RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
@@ -71,20 +70,47 @@ thread_local! {
     static NAMES: RefCell<StableBTreeMap<Principal, String, Memory>> = RefCell::new(
         StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(NAMES_MEMORY))),
     );
-    /// The room as Candid, under one key, between `pre_upgrade` and
-    /// `post_upgrade`: it is small enough to write out whole.
-    static SAVED_ROOM: RefCell<StableBTreeMap<u8, Vec<u8>, Memory>> = RefCell::new(
-        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(ROOM_MEMORY))),
+    /// The channels as Candid, under one key, between `pre_upgrade` and
+    /// `post_upgrade`: they are small enough to write out whole.
+    static SAVED_CHANNELS: RefCell<StableBTreeMap<u8, Vec<u8>, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(CHANNELS_MEMORY))),
     );
-    /// The time of the newest message each member has read, so every device
-    /// of theirs counts the same messages as unread.
-    static READ: RefCell<StableBTreeMap<Principal, u64, Memory>> = RefCell::new(
-        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(READ_MEMORY))),
+    /// When each identity first signed in.
+    static ARRIVED: RefCell<StableBTreeMap<Principal, u64, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(ARRIVED_MEMORY))),
     );
 }
 
 #[init]
 fn init() {
+    CHANNELS.with_borrow_mut(|channels| *channels = Channels::new(time()));
+    start();
+}
+
+/// The channels live on the heap and are written to stable memory for the
+/// upgrade. The names, who arrived and the notification library's state are
+/// in stable memory and only need their handles back.
+#[pre_upgrade]
+fn pre_upgrade() {
+    let saved =
+        CHANNELS.with_borrow(|channels| candid::encode_one(channels).expect("the channels encode"));
+    SAVED_CHANNELS.with_borrow_mut(|memory| memory.insert(0, saved));
+}
+
+#[post_upgrade]
+fn post_upgrade() {
+    let channels = SAVED_CHANNELS
+        .with_borrow_mut(|memory| memory.remove(&0))
+        .map(|saved| candid::decode_one(&saved).expect("the saved channels decode"))
+        .unwrap_or_else(|| Channels::new(time()));
+    CHANNELS.with_borrow_mut(|current| *current = channels);
+    start();
+}
+
+/// What both a fresh install and an upgrade set up: the frontend, the
+/// notification library and the hourly pruning, none of which an upgrade
+/// keeps.
+fn start() {
     init_assets();
     MEMORIES.with_borrow(|manager| {
         notifications::init(
@@ -98,122 +124,216 @@ fn init() {
             None,
         )
     });
+    ic_cdk_timers::set_timer_interval(PRUNE_INTERVAL, || async { prune() });
 }
 
-/// The room lives on the heap and is written to stable memory for the
-/// upgrade. The names, read positions and the notification library's state
-/// are in stable memory and only need their handles back.
-#[pre_upgrade]
-fn pre_upgrade() {
-    let room = ROOM.with_borrow(|room| candid::encode_one(room).expect("the room encodes"));
-    SAVED_ROOM.with_borrow_mut(|saved| saved.insert(0, room));
-}
-
-#[post_upgrade]
-fn post_upgrade() {
-    init();
-    if let Some(saved) = SAVED_ROOM.with_borrow_mut(|saved| saved.remove(&0)) {
-        let room = candid::decode_one(&saved).expect("the saved room decodes");
-        ROOM.with_borrow_mut(|current| *current = room);
+/// Deletes what is a day old, and the notifications about deleted channels.
+fn prune() {
+    let deleted = CHANNELS.with_borrow_mut(|channels| channels.prune(time()));
+    for Deleted { channel, members } in deleted {
+        for member in members {
+            notifications::dismiss(member, &channel_key(channel));
+        }
     }
 }
 
-// ===== The room =====
-
-/// Joins the room, which is what makes the caller a recipient of what others
-/// send. Nothing happens for somebody already in.
-#[update]
-fn join() {
+/// A change to the channels by a signed-in caller, after deleting what is a
+/// day old, so nothing past its day is joined, written to or counted.
+fn change<T>(apply: impl FnOnce(&mut Channels, Principal, u64) -> Result<T, Refused>) -> T {
     let who = signed_in_caller();
-    ROOM.with_borrow_mut(|room| room.join(who, time()))
-        .unwrap_or_else(refuse)
+    prune();
+    CHANNELS
+        .with_borrow_mut(|channels| apply(channels, who, time()))
+        .unwrap_or_else(|refused| trap(refused.message()))
 }
 
-/// Leaves the room, so the caller stops being notified.
+// ===== Signing in and out =====
+
+/// Called by the page on every sign-in. The first one puts the caller in the
+/// main channel; later ones change nothing, so somebody who left it stays out.
 #[update]
-fn leave() {
+fn arrive() {
     let who = signed_in_caller();
-    ROOM.with_borrow_mut(|room| room.leave(who))
+    if ARRIVED.with_borrow(|arrived| arrived.contains_key(&who)) {
+        return;
+    }
+    change(|channels, who, now| channels.join(MAIN, who, now));
+    ARRIVED.with_borrow_mut(|arrived| arrived.insert(who, time()));
 }
 
-/// Posts a message and notifies everyone else in the room who is not looking
-/// at it.
+/// Takes the caller out of every channel, which is what stops their
+/// notifications, and forgets their arrival, so their next sign-in is a first
+/// one again.
 #[update]
-fn send(text: String) {
-    let from = signed_in_caller();
-    let posted = ROOM
-        .with_borrow_mut(|room| room.post(from, &text, time()))
-        .unwrap_or_else(refuse);
+fn leave_all() {
+    let left = change(|channels, who, _| Ok(channels.leave_all(who)));
+    let who = msg_caller();
+    for channel in left {
+        notifications::dismiss(who, &channel_key(channel));
+    }
+    ARRIVED.with_borrow_mut(|arrived| arrived.remove(&who));
+}
 
-    let author = name_of(from).unwrap_or_else(|| short(from));
-    for recipient in posted.recipients {
-        notifications::send(
-            recipient,
-            Notification {
-                // Internet Identity puts this app's name in front of the title,
-                // so the title itself names who wrote it.
-                title: author.clone(),
-                body: Some(posted.message.text.clone()),
-                url: app_url(),
-                // The writer, whose avatar the app's service worker draws as
-                // the notification's icon.
-                metadata: Some(vec![("sender".into(), Value::Text(from.to_text()))]),
-                key: Some(MESSAGES_KEY.to_string()),
-                expires_in: Some(MESSAGES_EXPIRY),
-                ..Default::default()
-            },
-        );
+// ===== Channels =====
+
+/// Creates a public channel with the caller in it, and returns its id.
+#[update]
+fn create_channel(name: String) -> ChannelId {
+    change(|channels, who, now| channels.create(&name, who, now))
+}
+
+/// Joins a channel, which is what makes the caller a recipient of what others
+/// send there. Nothing happens for somebody already in.
+#[update]
+fn join(channel: ChannelId) {
+    change(|channels, who, now| channels.join(channel, who, now));
+}
+
+/// Leaves a channel, so the caller stops being notified of it.
+#[update]
+fn leave(channel: ChannelId) {
+    if change(|channels, who, _| Ok(channels.leave(channel, who))) {
+        notifications::dismiss(msg_caller(), &channel_key(channel));
     }
 }
 
-/// The caller has read up to the message at `up_to`, or up to now where it is
-/// absent. Their notification for the room is dismissed unless a message from
-/// somebody else came in after that, which they have not read. For the next
-/// [`room::LOOKING_NS`] they are looking at the room, and a new message does
-/// not notify them.
+/// Posts a message and notifies the channel's other members who are not
+/// looking at it.
 #[update]
-fn mark_read(up_to: Option<u64>) {
-    let who = signed_in_caller();
-    ROOM.with_borrow_mut(|room| room.read(who, time()));
+fn send(channel: ChannelId, text: String) {
+    let posted = change(|channels, who, now| channels.post(channel, who, &text, now));
+    for recipient in &posted.recipients {
+        notifications::send(*recipient, notification_of(&posted));
+    }
+}
+
+/// The caller has read the channel up to the message at `up_to`, or up to now
+/// where it is absent. Their notification for the channel is dismissed unless
+/// a message from somebody else came in after that. Nothing is recorded for
+/// somebody who is not in the channel.
+#[update]
+fn mark_read(channel: ChannelId, up_to: Option<u64>) {
     let up_to = up_to.unwrap_or_else(time);
-    READ.with_borrow_mut(|read| {
-        let at = read.get(&who).unwrap_or(0).max(up_to);
-        read.insert(who, at);
-    });
-    let unread = ROOM.with_borrow(|room| {
-        room.messages
-            .iter()
-            .any(|message| message.from != who && message.at > up_to)
-    });
-    if !unread {
-        notifications::dismiss(who, MESSAGES_KEY);
+    let unread = change(|channels, who, _| Ok(channels.read(channel, who, up_to)));
+    if unread == Some(0) {
+        notifications::dismiss(msg_caller(), &channel_key(channel));
     }
 }
 
-/// The time of the newest message the caller has read; zero for none.
-#[query]
-fn read_up_to() -> u64 {
-    READ.with_borrow(|read| read.get(&msg_caller()).unwrap_or(0))
+/// The caller's page shows the channel. The page calls it every 5 seconds
+/// while it is visible, focused and had input in the last minute; for
+/// [`channels::LOOKING_NS`] after, a new message there does not notify them.
+/// Nothing is recorded for somebody who is not in the channel.
+#[update]
+fn looking_at(channel: ChannelId) {
+    change(|channels, who, now| {
+        channels.look(channel, who, now);
+        Ok(())
+    });
 }
 
-/// The room, with the names of everyone in it or heard in it.
+/// A channel as the list of channels shows it, for the caller.
+#[derive(Clone, Debug, CandidType, Deserialize)]
+pub struct ChannelSummary {
+    pub id: ChannelId,
+    pub name: String,
+    pub created_at: u64,
+    /// When the channel is deleted; none for the main channel.
+    pub expires_at: Option<u64>,
+    pub member_count: u64,
+    /// When the newest message was sent.
+    pub newest_at: Option<u64>,
+    pub is_member: bool,
+    /// Messages from others after the caller's read position.
+    pub unread: u64,
+}
+
+/// Every channel, the main one first, then the newest first.
 #[query]
-fn room() -> Room {
-    let mut room = ROOM.with_borrow(Clone::clone);
-    let mut named: Vec<Principal> = room
+fn channels() -> Vec<ChannelSummary> {
+    let caller = msg_caller();
+    CHANNELS.with_borrow(|channels| {
+        let mut summaries: Vec<ChannelSummary> = channels
+            .channels
+            .iter()
+            .map(|(id, channel)| ChannelSummary {
+                id: *id,
+                name: channel.name.clone(),
+                created_at: channel.created_at,
+                expires_at: channels::expires_at(*id, channel),
+                member_count: channel.members.len() as u64,
+                newest_at: channel.messages.last().map(|message| message.at),
+                is_member: channel.is_member(caller),
+                unread: channel.unread_by(caller) as u64,
+            })
+            .collect();
+        summaries.sort_by_key(|summary| (summary.id != MAIN, std::cmp::Reverse(summary.id)));
+        summaries
+    })
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize)]
+pub struct MemberView {
+    pub who: Principal,
+    pub joined_at: u64,
+}
+
+/// One channel, whole.
+#[derive(Clone, Debug, CandidType, Deserialize)]
+pub struct ChannelView {
+    pub id: ChannelId,
+    pub name: String,
+    pub created_at: u64,
+    pub expires_at: Option<u64>,
+    pub members: Vec<MemberView>,
+    /// The newest 100, oldest first.
+    pub messages: Vec<channels::Message>,
+    /// The claimed names of the members and of whoever wrote a message here.
+    pub names: Vec<(Principal, String)>,
+    /// The time of the newest message the caller has read here; zero for none.
+    pub read_up_to: u64,
+}
+
+/// A channel with the names of everyone in it or heard in it; none for a
+/// channel that does not exist, or no longer does.
+#[query]
+fn channel(id: ChannelId) -> Option<ChannelView> {
+    let caller = msg_caller();
+    let channel = CHANNELS.with_borrow(|channels| channels.get(id).cloned())?;
+    let mut named: Vec<Principal> = channel
         .members
         .iter()
         .map(|member| member.who)
-        .chain(room.messages.iter().map(|message| message.from))
+        .chain(channel.messages.iter().map(|message| message.from))
         .collect();
     named.sort();
     named.dedup();
-    room.names = named
-        .into_iter()
-        .filter_map(|who| name_of(who).map(|name| (who, name)))
-        .collect();
-    room
+    Some(ChannelView {
+        id,
+        name: channel.name.clone(),
+        created_at: channel.created_at,
+        expires_at: channels::expires_at(id, &channel),
+        read_up_to: channel
+            .member(caller)
+            .map(|member| member.read_up_to)
+            .unwrap_or(0),
+        members: channel
+            .members
+            .iter()
+            .map(|member| MemberView {
+                who: member.who,
+                joined_at: member.joined_at,
+            })
+            .collect(),
+        names: named
+            .into_iter()
+            .filter_map(|who| name_of(who).map(|name| (who, name)))
+            .collect(),
+        messages: channel.messages,
+    })
 }
+
+// ===== Names =====
 
 /// Claims a name for the caller, replacing the one they had: the name as
 /// written where nobody else has it, else the first free `name_1`, `name_2`,
@@ -239,10 +359,83 @@ fn name_of(who: Principal) -> Option<String> {
     NAMES.with_borrow(|names| names.get(&who))
 }
 
-/// The notification library's delivery metrics, an hour per bucket.
+// ===== Notifications =====
+
+/// What every member has one notification per channel under: a new message
+/// replaces the notification of the last, and reading the channel dismisses it.
+fn channel_key(channel: ChannelId) -> String {
+    format!("channel-{channel}")
+}
+
+/// Where a channel opens in the app: the main channel at the root, every other
+/// one under `/c/`.
+fn channel_path(channel: ChannelId) -> String {
+    if channel == MAIN {
+        "/".to_string()
+    } else {
+        format!("/c/{channel}")
+    }
+}
+
+/// How long a message notification is worth delivering: a day, the most
+/// Internet Identity keeps one for. It carries the newest message, so a device
+/// that was offline still learns the channel moved on.
+const MESSAGE_EXPIRY: Duration = Duration::from_nanos(channels::LIFETIME_NS);
+
+/// The notification about a message, the same for every recipient.
+fn notification_of(posted: &Posted) -> Notification {
+    let from = posted.message.from;
+    let name = name_of(from);
+    let author = name.clone().unwrap_or_else(|| short(from));
+    let mut metadata = vec![
+        // The writer, whose avatar the app's service worker draws as the
+        // notification's icon, and the channel a reply from it goes to.
+        ("sender".to_string(), Value::Text(from.to_text())),
+        (
+            "channel".to_string(),
+            Value::Text(posted.channel.to_string()),
+        ),
+    ];
+    if let Some(name) = name {
+        metadata.push(("name".to_string(), Value::Text(name)));
+    }
+    Notification {
+        // Internet Identity puts this app's name in front of the title, so
+        // the title itself names who wrote it and where.
+        title: format!("{author} in #{}", posted.channel_name),
+        body: Some(posted.message.text.clone()),
+        // A path: the library puts the configured origin in front of it.
+        url: Some(channel_path(posted.channel)),
+        key: Some(channel_key(posted.channel)),
+        expires_in: Some(MESSAGE_EXPIRY),
+        metadata: Some(metadata),
+        ..Default::default()
+    }
+}
+
+/// What the notification library's metrics say about delivery, without
+/// `recent_errors`, which names recipients and quotes what was sent.
+#[derive(Clone, Debug, CandidType, Deserialize)]
+pub struct NotificationStats {
+    /// Up to 720 hours, oldest first, each with its counts and its errors by
+    /// kind; hours with no traffic are absent.
+    pub hours: Vec<Bucket>,
+    pub funnels: Vec<Funnel>,
+    /// Notifications waiting for Internet Identity to accept them.
+    pub backlog: u64,
+    pub misconfigured: Option<MisconfiguredSince>,
+}
+
+/// The notification library's delivery counts, an hour per bucket.
 #[query]
-fn notification_metrics() -> Metrics {
-    notifications::metrics()
+fn notification_stats() -> NotificationStats {
+    let metrics = notifications::metrics();
+    NotificationStats {
+        hours: metrics.hours,
+        funnels: metrics.funnels,
+        backlog: metrics.backlog,
+        misconfigured: metrics.misconfigured,
+    }
 }
 
 /// What the notification library is configured with, read from the canister's
@@ -257,13 +450,6 @@ pub struct NotificationConfig {
     pub sender: Option<Principal>,
 }
 
-/// What the Candid interface does not say: units, who may call what, what
-/// cannot be undone. For an agent, after the interface and before a call.
-#[query]
-fn get_api_doc() -> String {
-    API_DOC.to_string()
-}
-
 #[query]
 fn notification_config() -> NotificationConfig {
     NotificationConfig {
@@ -271,6 +457,13 @@ fn notification_config() -> NotificationConfig {
         sender: environment("notification_sender")
             .and_then(|sender| Principal::from_text(sender).ok()),
     }
+}
+
+/// What the Candid interface does not say: units, who may call what, what
+/// cannot be undone. For an agent, after the interface and before a call.
+#[query]
+fn get_api_doc() -> String {
+    API_DOC.to_string()
 }
 
 /// An environment variable the canister was deployed with, where it is set
@@ -307,10 +500,6 @@ fn signed_in_caller() -> Principal {
     caller
 }
 
-fn refuse<T>(refused: Refused) -> T {
-    trap(refused.message())
-}
-
 /// A principal as the frontend shows it: its first and last groups.
 fn short(principal: Principal) -> String {
     let text = principal.to_text();
@@ -320,14 +509,6 @@ fn short(principal: Principal) -> String {
         _ => text,
     }
 }
-
-/// Where acting on a notification takes the user: this app. Internet Identity
-/// refuses a URL off the sending origin, which is the origin the library is
-/// configured with, so that is the one named here.
-fn app_url() -> Option<String> {
-    configured_origin().map(|origin| format!("{origin}/"))
-}
-
 // ===== The frontend =====
 
 /// Where a request for nothing the canister has ends up: a certified 404,
@@ -429,7 +610,16 @@ fn init_assets() {
             path: path.clone(),
             content_type: Some(content_type_of(&path).to_string()),
             headers,
-            fallback_for: vec![],
+            // A channel's link, `/c/<id>`, is the page, which reads the id
+            // from its path.
+            fallback_for: if path == "index.html" {
+                vec![AssetFallbackConfig {
+                    scope: "/c".to_string(),
+                    status_code: Some(StatusCode::OK),
+                }]
+            } else {
+                vec![]
+            },
             aliased_by: if path == "index.html" {
                 vec!["/".to_string()]
             } else {
@@ -453,7 +643,7 @@ fn init_assets() {
                     "id": id,
                     "name": "notification_chat",
                     "role": "the app: its backend and its frontend",
-                    "description": "one chat room whose messages notify through Internet Identity; call get_api_doc() first",
+                    "description": "a chat in channels whose messages notify through Internet Identity; call get_api_doc() first",
                 }],
             }),
         ),
@@ -525,7 +715,7 @@ mod tests {
         assert_eq!(
             committed.trim(),
             exported.trim(),
-            "chat.did is stale — rerun with BLESS=1"
+            "chat.did is stale: rerun with BLESS=1"
         );
     }
 }

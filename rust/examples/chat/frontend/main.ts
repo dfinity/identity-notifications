@@ -1,8 +1,8 @@
 // The whole frontend: a sign-in button that also asks Internet Identity
-// whether this app may notify and what the user is called, the room read every
-// few seconds and drawn as a chat, a box to type in, a menu to claim a name in,
-// the people in the room beside it, and a panel with the notification
-// library's delivery stats.
+// whether this app may notify and what the user is called, the channels and
+// the open one read every few seconds and drawn as a chat, a box to type in, a
+// menu to claim a name in, the people in the channel beside it, and a panel
+// with the notification library's delivery stats.
 
 import {
   AuthClient,
@@ -19,16 +19,22 @@ import { Principal } from "@icp-sdk/core/principal";
 import {
   actorFor as actorOf,
   authClientOptions,
+  channelAt,
+  channelPath,
+  type ChannelId,
+  type ChannelSummary,
+  ChannelSummaryType,
+  type ChannelView,
+  ChannelViewType,
   type ChatService,
   type Counts,
   type Member,
   type Message,
-  type Metrics,
   type NotificationConfig,
-  type Room,
+  type NotificationStats,
   DRAFT_PARAM,
-  RoomType,
   II_CANISTER_ID,
+  MAIN,
 } from "./canister";
 import {
   hueOf,
@@ -96,7 +102,7 @@ Icrc3ValueIdl.fill(
  * name sits under `name`, or under a scoped key such as
  * `openid:<issuer>:name`, beside `implicit:*` entries about the bundle itself.
  * Its signature is not checked: a name is what somebody wants to be called,
- * and the room treats one Internet Identity handed over no differently from
+ * and the app treats one Internet Identity handed over no differently from
  * one typed in.
  */
 const nameAmong = (data: Uint8Array): string | undefined => {
@@ -164,6 +170,19 @@ const sameDeviceBtn = element<HTMLButtonElement>("same-device");
 const installBtn = element<HTMLButtonElement>("install");
 const installHelpEl = element<HTMLDivElement>("install-help");
 const installStepsEl = element<HTMLOListElement>("install-steps");
+const roomNameEl = element<HTMLSpanElement>("room-name");
+const channelsEl = element<HTMLElement>("channels");
+const channelsOpenBtn = element<HTMLButtonElement>("channels-open");
+const channelsDot = element<HTMLSpanElement>("channels-dot");
+const channelListEl = element<HTMLElement>("channel-list");
+const createOpenBtn = element<HTMLButtonElement>("create-open");
+const createEl = element<HTMLFormElement>("create");
+const channelNameEl = element<HTMLInputElement>("channel-name");
+const createBtn = element<HTMLButtonElement>("create-btn");
+const createHintEl = element<HTMLParagraphElement>("create-hint");
+const joinChannelTitleEl = element<HTMLParagraphElement>("join-channel-title");
+const joinBtn = element<HTMLButtonElement>("join-btn");
+const leaveBtn = element<HTMLButtonElement>("leave");
 
 /** The size of the sign-in popup: Internet Identity's own screens fit it. */
 const SIGN_IN_POPUP = { width: 600, height: 820 };
@@ -201,17 +220,20 @@ const recentre = () => {
   client.subscribe(render);
 };
 
-/** How often the room is read: nothing tells the page somebody else wrote. */
+/** How often the channels are read: nothing tells the page somebody else wrote. */
 const POLL_MS = 3_000;
 /**
  * How often a focused page tells the canister the member is looking at the
- * room, which then does not notify them. Under the canister's 10 seconds.
+ * open channel, which then does not notify them there. Under the canister's
+ * 10 seconds.
  */
 const LOOKING_MS = 5_000;
 /** How recent the last input must be for the member to count as present. */
 const PRESENT_MS = 60_000;
 /** The longest message the canister keeps, in characters. */
 const MAX_TEXT = 500;
+/** The most channels there can be; creating another waits for one to go. */
+const MAX_CHANNELS = 50;
 /** From this length on, the composer counts characters. */
 const COUNT_FROM = 400;
 /** Messages from one sender this close together share a group. */
@@ -219,26 +241,37 @@ const GROUP_GAP_NS = 5n * 60n * 1_000_000_000n;
 /** How near the end of the list still counts as reading the newest. */
 const NEAR_END_PX = 96;
 
-/** Where the people list stops being a drawer and sits beside the chat. */
-const wide = window.matchMedia("(min-width: 48rem)");
+/**
+ * Where the channels and the people stop being panels the chat makes way for
+ * and sit on either side of it.
+ */
+const wide = window.matchMedia("(min-width: 60rem)");
 const finePointer = window.matchMedia("(pointer: fine)");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-/** Whether this identity is in the room, as the last read of it said. */
+/** Whether this identity is in the open channel, as the last read of it said. */
 let joined = false;
 let busy = false;
 /** What the sign-in button says while `busy`. */
 let busyLabel = "…";
 /** A claim in flight. */
 let claiming = false;
-/** A join in flight, so a room that says we are out is not joined twice. */
-let rejoining = false;
-/** Who is called what, by principal, as the last read of the room said. */
+/** A channel creation, join or leave in flight. */
+let changing = false;
+/** Who is called what, by principal, as the last read of a channel said. */
 let names = new Map<string, string>();
-/** The room as last read: none until the first read answers. */
-let room: Room | undefined;
-/** The room as it was last drawn, so an unchanged room is left alone. */
-let shownRoom = "";
+/** The channel the page shows, from its path. */
+let current: ChannelId = channelAt(location.pathname);
+/** Every channel as last read: none until the first read answers. */
+let channelList: ChannelSummary[] | undefined;
+/** The channels read so far, by id, so switching back draws at once. */
+const views = new Map<ChannelId, ChannelView>();
+/** The open channel as last read: none until a read of it answers. */
+let view: ChannelView | undefined;
+/** The channel as it was last drawn, so an unchanged one is left alone. */
+let shownView = "";
+/** The channel list as it was last drawn. */
+let shownList = "";
 /** Whether the messages have been drawn, rather than the skeleton. */
 let loaded = false;
 /** The messages on screen, by key, so the ones that arrive since stand out. */
@@ -247,16 +280,18 @@ let shownKeys = new Set<string>();
 let pinned = true;
 
 /**
- * A message this page sent, shown until the room has it. One is sent at a
+ * A message this page sent, shown until its channel has it. One is sent at a
  * time; one that failed stays, to be sent again or deleted.
  */
 interface Outgoing {
   id: number;
+  channel: ChannelId;
   text: string;
+
   state: "sending" | "sent" | "failed";
   /** When it was written, by this computer's clock. */
   at: bigint;
-  /** The newest message in the room when it went out: its copy is not older. */
+  /** The newest message in the channel when it went out: its copy is not older. */
   after: bigint | undefined;
 }
 
@@ -326,7 +361,13 @@ const describe = (error: unknown): string => {
   const unreachable =
     error instanceof AgentError && error.code instanceof HttpFetchErrorCode;
   if (unreachable || !navigator.onLine) return OFFLINE;
-  return error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  // A refusal is a trap whose message is meant to be read, inside the
+  // agent's account of the call.
+  const refusal = /ic0\.trap` with message: '([^']+)'/.exec(message)?.[1];
+  return refusal === undefined
+    ? message
+    : `${refusal.charAt(0).toUpperCase()}${refusal.slice(1)}.`;
 };
 
 /** Read out by screen readers, which do not watch the list itself. */
@@ -476,7 +517,7 @@ const statsPanel = statsToggle.parentElement!;
 
 /**
  * A narrow window keeps Install and the account in the chat's header. A wide
- * one keeps Install and your avatar at the foot of the rail, and Sign out in
+ * one keeps Install and your avatar at the foot of the rail. Sign out is in
  * the account menu. Signed out, Sign in sits in the invitation that takes
  * the composer's place.
  */
@@ -486,7 +527,7 @@ const placeAccount = () => {
   chatEl.classList.toggle("signed-out", !signedIn);
   if (!wide.matches) {
     moveInto(accountControls, installBtn, accountBtn);
-    moveInto(signedIn ? accountControls : joinEl, authBtn);
+    moveInto(signedIn ? menuEl : joinEl, authBtn);
     if (notifyEl.nextElementSibling !== claimEl) claimEl.before(notifyEl);
     moveInto(statsPanel, statsEl);
     return;
@@ -523,12 +564,32 @@ const render = () => {
       : "Claim a name";
   claimBtn.textContent = claiming ? "Claiming…" : "Claim";
   claimBtn.disabled = busy || claiming || nameEl.value.trim() === "";
+  const channel = channelName();
   textEl.disabled = !(signedIn && joined);
   textEl.placeholder = signedIn
     ? joined
-      ? "Message the room"
-      : "Joining…"
+      ? `Message #${channel}`
+      : "Join to write here"
     : "Sign in to chat";
+  chatEl.classList.toggle(
+    "not-member",
+    signedIn && view !== undefined && !joined,
+  );
+  joinChannelTitleEl.textContent = `Join #${channel}`;
+  joinBtn.disabled = busy || changing;
+  joinBtn.textContent = changing ? "Joining…" : "Join channel";
+  leaveBtn.hidden = !signedIn || !joined;
+  leaveBtn.disabled = busy || changing;
+  leaveBtn.textContent = `Leave #${channel}`;
+  createOpenBtn.hidden = !signedIn;
+  if (!signedIn) createEl.hidden = true;
+  const isFull = (channelList?.length ?? 0) >= MAX_CHANNELS;
+  createBtn.disabled =
+    busy || changing || isFull || channelNameEl.value.trim() === "";
+  createBtn.textContent = changing ? "Creating…" : "Create";
+  createHintEl.textContent = isFull
+    ? `There are ${MAX_CHANNELS} channels, the most there can be. The oldest goes when it turns 24 hours old.`
+    : "Anyone can join it. It is deleted, with its messages, 24 hours after you create it.";
   sendBtn.disabled = textEl.disabled || sending() || textEl.value.trim() === "";
   sendBtn.setAttribute("aria-label", sending() ? "Sending…" : "Send");
   const length = textEl.value.length;
@@ -545,22 +606,6 @@ const fitText = () => {
   textEl.style.height = "auto";
   textEl.style.height = `${textEl.scrollHeight}px`;
   if (pinned) scrollerEl.scrollTop = scrollerEl.scrollHeight;
-};
-
-/**
- * Joins again where the room no longer lists this identity: an upgrade empties
- * the room, and a page left open would otherwise say "Joining…" until it is
- * reloaded. Not while the sign-out is leaving, which is what `busy` covers.
- */
-const rejoinIfDropped = () => {
-  if (joined || rejoining || busy || !client.isAuthenticated()) return;
-  rejoining = true;
-  void write()
-    .then((chat) => chat.join())
-    .catch((error) => showStatus(describe(error)))
-    .finally(() => {
-      rejoining = false;
-    });
 };
 
 // ===== People =====
@@ -611,10 +656,21 @@ const memberRow = (
   return item;
 };
 
-const drawMembers = (current: Room) => {
+/** How long until a channel is deleted, as its header says it. */
+const remainingLabel = (expiresAt: bigint): string => {
+  const minutes = Math.max(
+    0,
+    Math.ceil((Number(expiresAt / 1_000_000n) - Date.now()) / 60_000),
+  );
+  return minutes < 60
+    ? `deleted in ${minutes} min`
+    : `deleted in ${Math.round(minutes / 60)} h`;
+};
+
+const drawMembers = (shown: ChannelView) => {
   const mine = me()?.toText();
   // You first, then everybody else in the order they joined.
-  const members = [...current.members].sort(
+  const members = [...shown.members].sort(
     (a, b) => Number(b.who.toText() === mine) - Number(a.who.toText() === mine),
   );
   const open = new Set(
@@ -643,9 +699,13 @@ const drawMembers = (current: Room) => {
   peopleCountEl.textContent = String(members.length);
 
   const label = peopleLabel(members.length);
+  const expiresAt = shown.expires_at[0];
   const summary = (): HTMLElement[] => {
     const text = document.createElement("span");
-    text.textContent = label;
+    text.className = "summary-text";
+    text.textContent = `${label} · ${
+      expiresAt === undefined ? "messages kept 24 h" : remainingLabel(expiresAt)
+    }`;
     if (members.length === 0) return [text];
     const avatars = document.createElement("span");
     avatars.className = "avatars";
@@ -656,12 +716,111 @@ const drawMembers = (current: Room) => {
   };
   peopleSummaryEl.replaceChildren(...summary());
   peopleOpenBtn.replaceChildren(...summary(), icon("chevron"));
-  peopleOpenBtn.setAttribute("aria-label", `${label} in the room: show who`);
+  peopleOpenBtn.setAttribute(
+    "aria-label",
+    `${label} in #${shown.name}: show who`,
+  );
+};
+
+// ===== Channels =====
+
+/** The open channel's name, from whichever read of it came last. */
+const channelName = (): string =>
+  view?.id === current
+    ? view.name
+    : (channelList?.find((channel) => channel.id === current)?.name ??
+      (current === MAIN ? "main" : "…"));
+
+const unreadBadge = (count: bigint): HTMLSpanElement => {
+  const badge = document.createElement("span");
+  badge.className = "unread";
+  badge.textContent = count > 99n ? "99+" : String(count);
+  return badge;
+};
+
+const channelRow = (channel: ChannelSummary): HTMLAnchorElement => {
+  const row = document.createElement("a");
+  row.className = "channel-row";
+  row.href = channelPath(channel.id);
+  row.dataset.id = String(channel.id);
+  if (channel.id === current) row.setAttribute("aria-current", "page");
+  // The open channel counts from what this page has marked read, which is
+  // ahead of the canister's last answer.
+  const unread =
+    channel.id === current && view?.id === current
+      ? BigInt(openUnread())
+      : channel.unread;
+  if (unread > 0n) row.classList.add("has-unread");
+  const hash = document.createElement("span");
+  hash.className = "hash";
+  hash.setAttribute("aria-hidden", "true");
+  hash.textContent = "#";
+  const name = document.createElement("span");
+  name.className = "channel-name";
+  name.textContent = channel.name;
+  row.append(hash, name);
+  row.title = peopleLabel(Number(channel.member_count));
+  if (unread > 0n) {
+    row.append(unreadBadge(unread));
+    row.setAttribute("aria-label", `${channel.name}, ${unread} unread`);
+  }
+  row.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    openChannel(channel.id);
+    closeChannels(false);
+  });
+  return row;
+};
+
+const listSection = (
+  title: string,
+  channels: ChannelSummary[],
+): HTMLElement[] => {
+  if (channels.length === 0) return [];
+  const heading = document.createElement("h3");
+  heading.className = "list-title";
+  heading.textContent = title;
+  return [heading, ...channels.map(channelRow)];
+};
+
+/** Your channels first, then the ones you could join; signed out, all in one. */
+const drawChannels = () => {
+  if (channelList === undefined) return;
+  const signedIn = client.isAuthenticated();
+  const fingerprint = [
+    signedIn,
+    current,
+    openUnread(),
+    channelList
+      .map(
+        (channel) =>
+          `${channel.id}:${channel.name}:${channel.is_member}:${channel.unread}:${channel.member_count}`,
+      )
+      .join(","),
+  ].join("|");
+  if (fingerprint === shownList) return;
+  shownList = fingerprint;
+  const mine = channelList.filter((channel) => channel.is_member);
+  const others = channelList.filter((channel) => !channel.is_member);
+  channelListEl.replaceChildren(
+    ...(signedIn
+      ? [
+          ...listSection("Your channels", mine),
+          ...listSection(mine.length === 0 ? "Channels" : "More", others),
+        ]
+      : channelList.map(channelRow)),
+  );
+  channelListEl.removeAttribute("aria-busy");
+  const unread = channelList.some(
+    (channel) => channel.id !== current && channel.unread > 0n,
+  );
+  channelsDot.hidden = !unread;
 };
 
 // ===== Messages =====
 
-/** A message as the list shows it: from the room, or on its way there. */
+/** A message as the list shows it: from the channel, or on its way there. */
 interface Entry {
   key: string;
   from: Principal;
@@ -670,7 +829,7 @@ interface Entry {
   outgoing?: Outgoing;
 }
 
-/** Keys for the room's messages that hold from one read to the next. */
+/** Keys for a channel's messages that hold from one read to the next. */
 const keysOf = (messages: Message[]): string[] => {
   const seen = new Map<string, number>();
   return messages.map((message) => {
@@ -682,18 +841,19 @@ const keysOf = (messages: Message[]): string[] => {
 };
 
 /**
- * Drops the sent messages the room now holds, which it shows in their place.
- * Their copies in the room are on screen already, so they do not enter again.
+ * Drops the sent messages the channel now holds, which it shows in their
+ * place. Their copies in the channel are on screen already, so they do not
+ * enter again.
  */
-const settle = (current: Room) => {
+const settle = (shown: ChannelView) => {
   const mine = me()?.toText();
   if (mine === undefined) return;
-  const keys = keysOf(current.messages);
+  const keys = keysOf(shown.messages);
   const taken = new Set<number>();
   outgoing = outgoing.filter((item) => {
-    if (item.state !== "sent") return true;
-    for (let index = current.messages.length - 1; index >= 0; index--) {
-      const message = current.messages[index]!;
+    if (item.state !== "sent" || item.channel !== shown.id) return true;
+    for (let index = shown.messages.length - 1; index >= 0; index--) {
+      const message = shown.messages[index]!;
       if (item.after !== undefined && message.at < item.after) break;
       if (
         taken.has(index) ||
@@ -898,18 +1058,18 @@ const restore = (anchor: Anchor | undefined) => {
     anchor.offset;
 };
 
-const drawMessages = (current: Room) => {
+const drawMessages = (shown: ChannelView) => {
   const principal = me();
   const mine = principal?.toText();
-  const keys = keysOf(current.messages);
-  const entries: Entry[] = current.messages.map((message, index) => ({
+  const keys = keysOf(shown.messages);
+  const entries: Entry[] = shown.messages.map((message, index) => ({
     key: keys[index]!,
     from: message.from,
     at: message.at,
     text: message.text,
   }));
   if (principal !== undefined) {
-    for (const item of outgoing) {
+    for (const item of outgoing.filter((item) => item.channel === shown.id)) {
       entries.push({
         key: `out:${item.id}`,
         from: principal,
@@ -936,8 +1096,8 @@ const drawMessages = (current: Room) => {
             "chat",
             "No messages yet",
             client.isAuthenticated()
-              ? "Say hello. Everyone in the room gets a notification."
-              : "Sign in to join the room and start the conversation.",
+              ? `Say hello. Everyone in #${shown.name} gets a notification.`
+              : "Sign in to join the channel and start the conversation.",
           ),
         ]
       : timeline(entries, mine, new Set(fresh.map((entry) => entry.key)))),
@@ -963,94 +1123,170 @@ const drawMessages = (current: Room) => {
   }
 };
 
-/** Draws the room and what is on its way to it, unless nothing changed. */
+/** Draws the open channel and what is on its way to it, unless nothing changed. */
 const draw = () => {
-  if (room === undefined) return;
+  roomNameEl.textContent = channelName();
+  if (view === undefined) return;
   const fingerprint = [
+    view.id,
     me()?.toText(),
     client.isAuthenticated(),
-    room.members.map((member) => member.who.toText()).join(","),
-    room.names.map(([who, name]) => `${who.toText()}=${name}`).join(","),
-    room.messages.length,
-    room.messages[0]?.at,
-    room.messages.at(-1)?.at,
+    view.members.map((member) => member.who.toText()).join(","),
+    view.names.map(([who, name]) => `${who.toText()}=${name}`).join(","),
+    view.messages.length,
+    view.messages[0]?.at,
+    view.messages.at(-1)?.at,
     outgoing.map((item) => `${item.id}:${item.state}`).join(","),
     sending(),
     // Once a day, so "Today" becomes "Yesterday".
     dayKey(new Date()),
+    // Once a minute, so the time left in the header counts down.
+    Math.floor(Date.now() / 60_000),
   ].join("|");
-  if (fingerprint === shownRoom) return;
-  shownRoom = fingerprint;
-  drawMembers(room);
-  drawMessages(room);
+  if (fingerprint === shownView) return;
+  shownView = fingerprint;
+  drawMembers(view);
+  drawMessages(view);
 };
 
-/** Where the page keeps the last room it read, to draw at once on the next visit. */
-const ROOM_CACHE_KEY = "notification-chat:room";
+/**
+ * Where the page keeps the channels and the open one as it last read them, to
+ * draw at once on the next visit.
+ */
+const CACHE_KEY = "notification-chat:channels";
 
-const cacheRoom = (current: Room) => {
+const CacheType = IDL.Record({
+  channels: IDL.Vec(ChannelSummaryType),
+  open: IDL.Opt(ChannelViewType),
+});
+
+interface Cached {
+  channels: ChannelSummary[];
+  open: [] | [ChannelView];
+}
+
+const cache = () => {
+  if (channelList === undefined) return;
   try {
-    const bytes = new Uint8Array(IDL.encode([RoomType], [current]));
+    const cached: Cached = {
+      channels: channelList,
+      open: view === undefined ? [] : [view],
+    };
+    const bytes = new Uint8Array(IDL.encode([CacheType], [cached]));
     let binary = "";
     for (const byte of bytes) binary += String.fromCharCode(byte);
-    localStorage.setItem(ROOM_CACHE_KEY, btoa(binary));
+    localStorage.setItem(CACHE_KEY, btoa(binary));
   } catch {
     // the next visit waits for the canister instead
   }
 };
 
-const cachedRoom = (): Room | undefined => {
+const cached = (): Cached | undefined => {
   try {
-    const stored = localStorage.getItem(ROOM_CACHE_KEY);
+    const stored = localStorage.getItem(CACHE_KEY);
     if (stored === null) return undefined;
     const bytes = Uint8Array.from(atob(stored), (char) => char.charCodeAt(0));
-    const [decoded] = IDL.decode([RoomType], bytes);
-    return decoded as unknown as Room;
+    const [decoded] = IDL.decode([CacheType], bytes);
+    return decoded as unknown as Cached;
   } catch {
     return undefined;
   }
 };
 
 /**
- * Draws the room as the last visit read it, while the canister answers. Only
- * draws: joining again, reconciling what this page sent and marking read all
- * wait for the live room.
+ * Draws the channels as the last visit read them, while the canister
+ * answers. Only draws: reconciling what this page sent and marking read wait
+ * for the live channel.
  */
-const drawCachedRoom = () => {
-  const cached = cachedRoom();
-  if (cached === undefined || room !== undefined) return;
-  room = cached;
-  names = new Map(cached.names.map(([who, name]) => [who.toText(), name]));
+const drawCached = () => {
+  const stored = cached();
+  if (stored === undefined || channelList !== undefined) return;
+  channelList = stored.channels;
+  const [open] = stored.open;
+  if (open !== undefined) views.set(open.id, open);
+  if (open?.id === current) {
+    view = open;
+    names = new Map(open.names.map(([who, name]) => [who.toText(), name]));
+  }
+  drawChannels();
   draw();
   render();
 };
 
-const renderRoom = (current: Room) => {
-  cacheRoom(current);
-  room = current;
+const renderChannels = (channels: ChannelSummary[]) => {
+  channelList = channels;
+  drawChannels();
+  renderUnread();
+};
+
+const renderChannel = (shown: ChannelView) => {
+  views.set(shown.id, shown);
+  if (shown.id !== current) return;
+  view = shown;
+  cache();
   const principal = me()?.toText();
   joined =
     principal !== undefined &&
-    current.members.some((member) => member.who.toText() === principal);
-  rejoinIfDropped();
-  names = new Map(current.names.map(([who, name]) => [who.toText(), name]));
-  settle(current);
+    shown.members.some((member) => member.who.toText() === principal);
+  if (shown.read_up_to > markedAt) markedAt = shown.read_up_to;
+  names = new Map(shown.names.map(([who, name]) => [who.toText(), name]));
+  settle(shown);
   draw();
   render();
   markRead();
 };
 
-/** Instead of the skeleton, where the first read of the room failed. */
+/** Instead of the skeleton, where the first read of the channel failed. */
 const showUnreachable = () => {
   messagesEl.replaceChildren(
     stateBox(
       "alert",
-      "Can't reach the room",
+      "Can't reach the chat",
       "Trying again every few seconds.",
     ),
   );
   messagesEl.removeAttribute("aria-busy");
 };
+
+/** The skeleton, while a channel the page has not read yet loads. */
+const skeleton = messagesEl.innerHTML;
+
+/**
+ * Shows another channel: drawn at once where it was read before, else as the
+ * skeleton until its read answers. The address follows, so a reload or a
+ * shared link opens the same channel.
+ */
+const openChannel = (id: ChannelId, replace = false) => {
+  if (id !== current) {
+    current = id;
+    const url = new URL(location.href);
+    url.pathname = channelPath(id);
+    if (replace) history.replaceState(null, "", url);
+    else history.pushState(null, "", url);
+  }
+  view = views.get(id);
+  joined = false;
+  loaded = false;
+  pinned = true;
+  shownKeys = new Set();
+  shownView = "";
+  markedAt = view?.read_up_to ?? 0n;
+  jumpBtn.hidden = true;
+  if (view === undefined) {
+    messagesEl.innerHTML = skeleton;
+    messagesEl.setAttribute("aria-busy", "true");
+  } else {
+    renderChannel(view);
+  }
+  drawChannels();
+  draw();
+  render();
+  void refresh();
+};
+
+window.addEventListener("popstate", () => {
+  openChannel(channelAt(location.pathname), true);
+});
 
 // ===== Notification stats =====
 
@@ -1091,7 +1327,7 @@ const fold = (origin: string): string =>
  */
 const configLines = (
   config: NotificationConfig,
-  metrics: Metrics,
+  metrics: NotificationStats,
 ): { text: string; warning: boolean }[] => {
   const origin = config.origin[0];
   const sender = config.sender[0];
@@ -1147,13 +1383,22 @@ const configLines = (
 };
 
 /** The funnel with one row per stage, so it fits the sidebar's width. */
-const renderStats = (metrics: Metrics, config: NotificationConfig) => {
+const renderStats = (
+  metrics: NotificationStats,
+  config: NotificationConfig,
+) => {
   const now = BigInt(Date.now()) * 1_000_000n;
   const since = (hours: bigint): Counts =>
     metrics.hours
       .filter((bucket) => bucket.start >= now - hours * HOUR_NS)
       .map((bucket) => bucket.counts)
       .reduce(add, NOTHING);
+  /** Every error the library counted in those hours, of any kind. */
+  const errorsSince = (hours: bigint): bigint =>
+    metrics.hours
+      .filter((bucket) => bucket.start >= now - hours * HOUR_NS)
+      .flatMap((bucket) => bucket.errors.map(([, count]) => count))
+      .reduce((sum, count) => sum + count, 0n);
 
   const configuration = document.createElement("ul");
   configuration.className = "config";
@@ -1172,10 +1417,10 @@ const renderStats = (metrics: Metrics, config: NotificationConfig) => {
     if (title !== undefined) element.title = title;
     return element;
   };
-  const windows: [string, string, Counts][] = [
-    ["1 h", "last hour", since(1n)],
-    ["24 h", "last 24 hours", since(24n)],
-    ["30 d", "last 30 days", since(720n)],
+  const windows: [string, string, Counts, bigint][] = [
+    ["1 h", "last hour", since(1n), 1n],
+    ["24 h", "last 24 hours", since(24n), 24n],
+    ["30 d", "last 30 days", since(720n), 720n],
   ];
   const stages = [
     "queued",
@@ -1201,6 +1446,16 @@ const renderStats = (metrics: Metrics, config: NotificationConfig) => {
         ...windows.map(([, , counts]) => cell("td", String(counts[stage]))),
       );
   }
+  body
+    .insertRow()
+    .append(
+      cell(
+        "th",
+        "errors",
+        "Inputs the library corrected or dropped, failed calls, and notifications lost",
+      ),
+      ...windows.map(([, , , hours]) => cell("td", String(errorsSince(hours)))),
+    );
   body
     .insertRow()
     .append(
@@ -1232,19 +1487,43 @@ const read = (): Promise<ChatService> =>
     throw error;
   }));
 
-/** An actor as the signed-in identity, for the calls that change the room. */
+/** An actor as the signed-in identity, for the calls that change a channel. */
 const write = async (): Promise<ChatService> =>
   actorFor(await client.getIdentity());
 
+/**
+ * Reads the channels and the open one. Signed in, as the signed-in identity:
+ * the canister answers which channels it is in and what it has not read.
+ */
 const refresh = async () => {
   try {
-    const chat = await read();
-    renderRoom(await chat.room());
+    const chat = client.isAuthenticated() ? await signedActor() : await read();
+    const asked = current;
+    const [channels, found] = await Promise.all([
+      chat.channels(),
+      chat.channel(asked),
+    ]);
+    renderChannels(channels);
+    const [shown] = found;
+    if (shown !== undefined) {
+      renderChannel(shown);
+    } else if (asked === current && asked !== MAIN) {
+      // Deleted at a day old, or a link to one that never was: the main
+      // channel always exists.
+      const name = views.get(asked)?.name;
+      views.delete(asked);
+      showStatus(
+        name === undefined
+          ? "That channel doesn't exist anymore. Channels are deleted 24 hours after they're created."
+          : `#${name} was deleted: channels are deleted 24 hours after they're created.`,
+      );
+      openChannel(MAIN, true);
+      return;
+    }
     if (statusEl.textContent === OFFLINE) showStatus("");
-    await readPosition();
     if (!statsEl.hidden) {
       const [metrics, config] = await Promise.all([
-        chat.notification_metrics(),
+        chat.notification_stats(),
         chat.notification_config(),
       ]);
       renderStats(metrics, config);
@@ -1283,13 +1562,13 @@ authBtn.addEventListener("click", () => {
   void whileBusy(async () => {
     if (client.isAuthenticated()) {
       // Leaving is what stops the notifications, so a failure to leave keeps
-      // the sign-in: signed out but still in the room, the user would go on
+      // the sign-in: signed out but still in a channel, the user would go on
       // being notified with no way to stop it until the next sign-in.
       try {
-        await (await write()).leave();
+        await (await write()).leave_all();
       } catch (error) {
         throw new Error(
-          `Could not leave the room, so you are still signed in; try again. (${describe(error)})`,
+          `Could not leave your channels, so you are still signed in; try again. (${describe(error)})`,
         );
       }
       await client.signOut();
@@ -1330,7 +1609,7 @@ authBtn.addEventListener("click", () => {
     const notNotified = await consent;
     const provided = await named;
     const chat = await write();
-    await chat.join();
+    await chat.arrive();
     if (provided !== undefined) {
       await claim(chat, provided);
     }
@@ -1348,7 +1627,7 @@ const deliver = (item: Outgoing) => {
   draw();
   void (async () => {
     try {
-      await (await write()).send(item.text);
+      await (await write()).send(item.channel, item.text);
       item.state = "sent";
       showStatus("");
     } catch (error) {
@@ -1364,7 +1643,7 @@ const deliver = (item: Outgoing) => {
 
 const retry = (item: Outgoing) => {
   if (sending()) return;
-  item.after = room?.messages.at(-1)?.at;
+  item.after = views.get(item.channel)?.messages.at(-1)?.at;
   deliver(item);
 };
 
@@ -1383,11 +1662,13 @@ composeEl.addEventListener("submit", (event) => {
   fitText();
   const item: Outgoing = {
     id: outgoingIds++,
+    channel: current,
     text,
     state: "sending",
     at: BigInt(Date.now()) * 1_000_000n,
-    after: room?.messages.at(-1)?.at,
+    after: view?.messages.at(-1)?.at,
   };
+
   outgoing.push(item);
   deliver(item);
 });
@@ -1437,6 +1718,64 @@ claimEl.addEventListener("submit", (event) => {
 });
 
 nameEl.addEventListener("input", render);
+
+// ===== Creating, joining and leaving channels =====
+
+/** Runs a change to the channels, then reads them again. */
+const changeChannels = (failure: string, run: () => Promise<void>) => {
+  if (changing) return;
+  changing = true;
+  showStatus("");
+  render();
+  void (async () => {
+    try {
+      await run();
+    } catch (error) {
+      showStatus(`${failure}: ${describe(error)}`);
+    } finally {
+      changing = false;
+      render();
+      await refresh();
+    }
+  })();
+};
+
+createOpenBtn.addEventListener("click", () => {
+  createEl.hidden = !createEl.hidden;
+  createOpenBtn.setAttribute("aria-expanded", String(!createEl.hidden));
+  if (!createEl.hidden) channelNameEl.focus();
+});
+
+createEl.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = channelNameEl.value.trim();
+  if (name === "" || createBtn.disabled) return;
+  changeChannels("Not created", async () => {
+    const id = await (await write()).create_channel(name);
+    channelNameEl.value = "";
+    createEl.hidden = true;
+    createOpenBtn.setAttribute("aria-expanded", "false");
+    openChannel(id);
+    closeChannels(false);
+  });
+});
+
+channelNameEl.addEventListener("input", render);
+
+joinBtn.addEventListener("click", () => {
+  const channel = current;
+  changeChannels("Not joined", async () => {
+    await (await write()).join(channel);
+  });
+});
+
+leaveBtn.addEventListener("click", () => {
+  const channel = current;
+  changeChannels("Not left", async () => {
+    await (await write()).leave(channel);
+    closePeople(false);
+  });
+});
 
 /** Shows or hides the stats, loading them when they show. */
 const showStats = (shown: boolean) => {
@@ -1669,59 +2008,48 @@ offerDismissBtn.addEventListener("click", () => {
   render();
 });
 
-// ===== Reading the room =====
+// ===== Reading a channel =====
 
 /**
- * The time of the newest message this identity has read, as the canister
- * keeps it for all its devices and as this page has since marked.
+ * The time of the newest message this identity has read in the open channel,
+ * as the canister keeps it for all its devices and as this page has since
+ * marked.
  */
 let markedAt = 0n;
-/** Whether `markedAt` has been read from the canister for this identity. */
-let readKnown = false;
 let marking = false;
 
 /** The actor for the signed-in identity, made again when that changes. */
 let signed: { who: string; chat: Promise<ChatService> } | undefined;
 const signedActor = (): Promise<ChatService> => {
   const who = me()?.toText() ?? "";
-  if (signed?.who !== who) {
-    signed = { who, chat: write() };
-    markedAt = 0n;
-    readKnown = false;
-  }
+  if (signed?.who !== who) signed = { who, chat: write() };
   return signed.chat;
-};
-
-/** Where this identity's reading stands, from any of its devices. */
-const readPosition = async () => {
-  if (!client.isAuthenticated()) {
-    renderUnread();
-    return;
-  }
-  try {
-    const upTo = await (await signedActor()).read_up_to();
-    if (upTo > markedAt) markedAt = upTo;
-    readKnown = true;
-  } catch {
-    // tried again on the next read of the room
-  }
-  renderUnread();
 };
 
 const TITLE = document.title;
 
+/** Messages from others in the open channel after what this page has marked read. */
+const openUnread = (): number => {
+  const mine = me()?.toText();
+  return view === undefined || !joined
+    ? 0
+    : view.messages.filter(
+        (message) => message.from.toText() !== mine && message.at > markedAt,
+      ).length;
+};
+
 /**
  * What came in since this identity last read, in the page title and on the
  * installed app's icon: notifications are for when the app is not in view.
+ * The open channel counts from what this page has marked, which is ahead of
+ * the canister's last answer; the others count as the canister says.
  */
 const renderUnread = () => {
-  const mine = me()?.toText();
-  const count =
-    client.isAuthenticated() && readKnown && room !== undefined
-      ? room.messages.filter(
-          (message) => message.from.toText() !== mine && message.at > markedAt,
-        ).length
-      : 0;
+  const elsewhere = (channelList ?? [])
+    .filter((channel) => channel.id !== current)
+    .reduce((sum, channel) => sum + Number(channel.unread), 0);
+  const count = client.isAuthenticated() ? openUnread() + elsewhere : 0;
+  drawChannels();
   document.title = count > 0 ? `(${count}) ${TITLE}` : TITLE;
   const badge = navigator as Navigator & {
     setAppBadge?: (count: number) => Promise<void>;
@@ -1732,34 +2060,39 @@ const renderUnread = () => {
   )?.catch(() => undefined);
 };
 
+/** Whether the member is at the page: it is visible and has focus. */
+const isAtPage = (): boolean =>
+  document.visibilityState === "visible" && document.hasFocus();
+
 /**
- * Tells the canister the newest message has been seen, so its notification is
- * not sent: while the page has focus and is scrolled to the end. A window that
- * is only visible is not being read.
+ * Tells the canister the newest message in the open channel has been seen,
+ * so its notification is dismissed: while the page has focus and is scrolled
+ * to the end. A window that is only visible is not being read.
  */
 const markRead = () => {
   if (
     marking ||
     !joined ||
     !pinned ||
-    room === undefined ||
-    document.visibilityState !== "visible" ||
-    !document.hasFocus() ||
+    view === undefined ||
+    view.id !== current ||
+    !isAtPage() ||
     !client.isAuthenticated()
   ) {
     return;
   }
   const mine = me()?.toText();
-  const newest = room.messages.reduce<bigint | undefined>(
+  const newest = view.messages.reduce<bigint | undefined>(
     (latest, message) => (message.from.toText() === mine ? latest : message.at),
     undefined,
   );
   if (newest === undefined || newest <= markedAt) return;
+  const channel = view.id;
   marking = true;
   void signedActor()
-    .then((chat) => chat.mark_read([newest]))
+    .then((chat) => chat.mark_read(channel, [newest]))
     .then(() => {
-      if (newest > markedAt) markedAt = newest;
+      if (channel === current && newest > markedAt) markedAt = newest;
       renderUnread();
     })
     .catch(() => undefined)
@@ -1787,29 +2120,23 @@ for (const type of [
 }
 
 /**
- * While the member is present in the open room: marks the newest message read
- * where it can, and otherwise reports a read without moving the read position.
+ * While the member is present in the open channel: tells the canister so,
+ * and it does not notify them of what is written there meanwhile.
  */
 const reportLooking = () => {
   if (
-    room === undefined ||
     !joined ||
-    document.visibilityState !== "visible" ||
-    !document.hasFocus() ||
+    !isAtPage() ||
     Date.now() - inputAt > PRESENT_MS ||
     !client.isAuthenticated()
   ) {
     return;
   }
   markRead();
-  if (marking) return;
-  marking = true;
+  const channel = current;
   void signedActor()
-    .then((chat) => chat.mark_read([markedAt]))
-    .catch(() => undefined)
-    .finally(() => {
-      marking = false;
-    });
+    .then((chat) => chat.looking_at(channel))
+    .catch(() => undefined);
 };
 
 document.addEventListener("visibilitychange", markRead);
@@ -1943,7 +2270,135 @@ const fitToViewport = () => {
 window.visualViewport?.addEventListener("resize", fitToViewport);
 window.visualViewport?.addEventListener("scroll", fitToViewport);
 
-// ===== The people drawer and the account menu =====
+// ===== The channels panel, the people sheet and the account menu =====
+
+/*
+ * On a phone the channels sit under the chat, which a horizontal swipe pushes
+ * aside to reveal them, and the people rise from the bottom as a sheet when
+ * the channel's title is tapped. A wide window shows both beside the chat.
+ */
+
+const chatCoverEl = element<HTMLDivElement>("chat-cover");
+
+const channelsOpen = (): boolean =>
+  appEl.classList.contains("showing-channels");
+
+/** How far the chat moves aside: the channels panel's width. */
+const revealWidth = (): number => channelsEl.getBoundingClientRect().width;
+
+const setChannelsOpen = (open: boolean) => {
+  appEl.classList.toggle("showing-channels", open);
+  channelsOpenBtn.setAttribute("aria-expanded", String(open));
+  channelsEl.inert = !open && !wide.matches;
+};
+
+const openChannels = () => {
+  if (wide.matches) return;
+  setChannelsOpen(true);
+  channelListEl.querySelector<HTMLElement>("[aria-current]")?.focus();
+};
+
+const closeChannels = (refocus: boolean) => {
+  if (!channelsOpen()) return;
+  setChannelsOpen(false);
+  if (refocus) channelsOpenBtn.focus();
+};
+
+channelsOpenBtn.addEventListener("click", () =>
+  channelsOpen() ? closeChannels(true) : openChannels(),
+);
+
+/** A horizontal drag in progress, from where it started. */
+interface Drag {
+  pointer: number;
+  x: number;
+  y: number;
+  /** How far the chat was aside when it started. */
+  from: number;
+  isHorizontal: boolean;
+  /** The last position and its time, for the speed it is let go at. */
+  lastX: number;
+  lastAt: number;
+  speed: number;
+}
+
+let drag: Drag | undefined;
+/** Set by a drag, so the click that ends it does not also act. */
+let isDragEnd = false;
+
+/** Faster than this, in pixels per millisecond, a swipe decides by direction. */
+const FLICK_SPEED = 0.3;
+
+appEl.addEventListener("pointerdown", (event) => {
+  if (wide.matches || event.pointerType === "mouse" || drawerOpen()) return;
+  drag = {
+    pointer: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    from: channelsOpen() ? revealWidth() : 0,
+    isHorizontal: false,
+    lastX: event.clientX,
+    lastAt: event.timeStamp,
+    speed: 0,
+  };
+});
+
+appEl.addEventListener("pointermove", (event) => {
+  if (drag === undefined || event.pointerId !== drag.pointer) return;
+  const dx = event.clientX - drag.x;
+  const dy = event.clientY - drag.y;
+  if (!drag.isHorizontal) {
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+    // Mostly vertical: the list scrolls, and this is no swipe.
+    if (Math.abs(dy) >= Math.abs(dx)) {
+      drag = undefined;
+      return;
+    }
+    drag.isHorizontal = true;
+    appEl.classList.add("dragging");
+  }
+  const elapsed = event.timeStamp - drag.lastAt;
+  if (elapsed > 0) drag.speed = (event.clientX - drag.lastX) / elapsed;
+  drag.lastX = event.clientX;
+  drag.lastAt = event.timeStamp;
+  const reveal = Math.min(revealWidth(), Math.max(0, drag.from + dx));
+  appEl.style.setProperty("--reveal", `${reveal}px`);
+});
+
+const endDrag = (event: PointerEvent) => {
+  if (drag === undefined || event.pointerId !== drag.pointer) return;
+  const ended = drag;
+  drag = undefined;
+  if (!ended.isHorizontal) return;
+  isDragEnd = true;
+  window.setTimeout(() => {
+    isDragEnd = false;
+  });
+  const reveal = Math.min(
+    revealWidth(),
+    Math.max(0, ended.from + event.clientX - ended.x),
+  );
+  const open =
+    Math.abs(ended.speed) > FLICK_SPEED
+      ? ended.speed > 0
+      : reveal > revealWidth() / 2;
+  appEl.classList.remove("dragging");
+  appEl.style.removeProperty("--reveal");
+  setChannelsOpen(open);
+};
+
+appEl.addEventListener("pointerup", endDrag);
+appEl.addEventListener("pointercancel", endDrag);
+
+// The strip of chat left in view closes the channels, as a tap or a swipe.
+chatCoverEl.addEventListener("click", () => {
+  if (!isDragEnd) closeChannels(true);
+});
+
+wide.addEventListener("change", () => {
+  setChannelsOpen(false);
+});
+setChannelsOpen(false);
 
 const drawerOpen = (): boolean => appEl.classList.contains("drawer-open");
 
@@ -1970,8 +2425,11 @@ peopleOpenBtn.addEventListener("click", openPeople);
 peopleCloseBtn.addEventListener("click", () => closePeople(true));
 scrimEl.addEventListener("click", () => closePeople(true));
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closePeople(true);
+  if (event.key !== "Escape") return;
+  closePeople(true);
+  closeChannels(true);
 });
+
 wide.addEventListener("change", () => closePeople(false));
 
 wide.addEventListener("change", placeAccount);
@@ -2036,8 +2494,6 @@ railPopover(statsMenu, railStatsBtn, showStats);
 
 client.subscribe(render);
 
-// Somebody who reloads the page is still signed in, and joins again in case
-// an upgrade emptied the room meanwhile.
 /** A reply the service worker could not send lands in the composer. */
 const takeDraft = () => {
   const url = new URL(location.href);
@@ -2078,7 +2534,7 @@ const start = async () => {
   }
   takeDraft();
   recordScheme();
-  drawCachedRoom();
+  drawCached();
   render();
   fitText();
   fitToViewport();
@@ -2089,10 +2545,13 @@ const start = async () => {
   ) {
     textEl.focus();
   }
+  // Somebody still signed in from an earlier visit arrives as on a sign-in,
+  // which puts them in the main channel if this is their first.
   if (client.isAuthenticated()) {
     await write()
-      .then((chat) => chat.join())
+      .then((chat) => chat.arrive())
       .catch((error) => showStatus(describe(error)));
+
     void refreshDevice();
   }
   await refresh();

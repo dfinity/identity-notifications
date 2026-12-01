@@ -1,5 +1,5 @@
 // What the page and the service worker share: which Internet Identity to sign
-// in with, this app's canister, and its interface.
+// in with, this app's canister, its interface, and where a channel opens.
 
 import type { AuthClientCreateOptions } from "@icp-sdk/auth/client";
 import { Actor, HttpAgent, type Identity } from "@icp-sdk/core/agent";
@@ -25,6 +25,11 @@ const fetchRootKey =
 
 // ===== The canister's interface =====
 
+/** A channel's id; the main channel's is zero. */
+export type ChannelId = bigint;
+
+export const MAIN: ChannelId = 0n;
+
 export interface Member {
   who: Principal;
   joined_at: bigint;
@@ -36,11 +41,32 @@ export interface Message {
   text: string;
 }
 
-export interface Room {
+/** A channel as the list of channels shows it, for the caller. */
+export interface ChannelSummary {
+  id: ChannelId;
+  name: string;
+  created_at: bigint;
+  /** When the channel is deleted; none for the main channel. */
+  expires_at: [] | [bigint];
+  member_count: bigint;
+  newest_at: [] | [bigint];
+  is_member: boolean;
+  /** Messages from others after the caller's read position. */
+  unread: bigint;
+}
+
+/** One channel, whole. */
+export interface ChannelView {
+  id: ChannelId;
+  name: string;
+  created_at: bigint;
+  expires_at: [] | [bigint];
   members: Member[];
   messages: Message[];
   /** The claimed names of the members and of whoever wrote a message. */
   names: [Principal, string][];
+  /** The time of the newest message the caller has read; zero for none. */
+  read_up_to: bigint;
 }
 
 export interface Counts {
@@ -52,8 +78,13 @@ export interface Counts {
   deferred: bigint;
 }
 
-export interface Metrics {
-  hours: { start: bigint; counts: Counts }[];
+export interface NotificationStats {
+  /** Each hour's counts, and how often each kind of error happened in it. */
+  hours: {
+    start: bigint;
+    counts: Counts;
+    errors: [Record<string, null>, bigint][];
+  }[];
   funnels: { name: string; counts: Counts }[];
   backlog: bigint;
   misconfigured: [] | [{ why: Record<string, null>; since: bigint }];
@@ -66,30 +97,57 @@ export interface NotificationConfig {
 }
 
 export interface ChatService {
-  join: () => Promise<void>;
-  leave: () => Promise<void>;
-  send: (text: string) => Promise<void>;
+  /** On every sign-in: the first one joins the main channel. */
+  arrive: () => Promise<void>;
+  /** Leaves every channel, on sign-out. */
+  leave_all: () => Promise<void>;
+  /** Returns the new channel's id. */
+  create_channel: (name: string) => Promise<ChannelId>;
+  join: (channel: ChannelId) => Promise<void>;
+  leave: (channel: ChannelId) => Promise<void>;
+  send: (channel: ChannelId, text: string) => Promise<void>;
   /**
    * Read up to the message at this time, or up to now where absent. The
    * notification is dismissed unless a newer message from someone else came in.
    */
-  mark_read: (upTo: [] | [bigint]) => Promise<void>;
-  /** The time of the newest message the caller has read; zero for none. */
-  read_up_to: () => Promise<bigint>;
+  mark_read: (channel: ChannelId, upTo: [] | [bigint]) => Promise<void>;
+  /** This page shows the channel: a new message there does not notify. */
+  looking_at: (channel: ChannelId) => Promise<void>;
   /** Returns the name given, which is the one asked for unless taken. */
   claim_name: (wanted: string) => Promise<string>;
-  room: () => Promise<Room>;
-  notification_metrics: () => Promise<Metrics>;
+  channels: () => Promise<ChannelSummary[]>;
+  channel: (id: ChannelId) => Promise<[] | [ChannelView]>;
+  notification_stats: () => Promise<NotificationStats>;
   notification_config: () => Promise<NotificationConfig>;
 }
 
-/** The room as `room` answers it, which the page also keeps between visits. */
-export const RoomType = IDL.Record({
-  members: IDL.Vec(IDL.Record({ who: IDL.Principal, joined_at: IDL.Nat64 })),
-  messages: IDL.Vec(
-    IDL.Record({ from: IDL.Principal, at: IDL.Nat64, text: IDL.Text }),
-  ),
+const MemberType = IDL.Record({ who: IDL.Principal, joined_at: IDL.Nat64 });
+const MessageType = IDL.Record({
+  from: IDL.Principal,
+  at: IDL.Nat64,
+  text: IDL.Text,
+});
+
+export const ChannelSummaryType = IDL.Record({
+  id: IDL.Nat64,
+  name: IDL.Text,
+  created_at: IDL.Nat64,
+  expires_at: IDL.Opt(IDL.Nat64),
+  member_count: IDL.Nat64,
+  newest_at: IDL.Opt(IDL.Nat64),
+  is_member: IDL.Bool,
+  unread: IDL.Nat64,
+});
+
+export const ChannelViewType = IDL.Record({
+  id: IDL.Nat64,
+  name: IDL.Text,
+  created_at: IDL.Nat64,
+  expires_at: IDL.Opt(IDL.Nat64),
+  members: IDL.Vec(MemberType),
+  messages: IDL.Vec(MessageType),
   names: IDL.Vec(IDL.Tuple(IDL.Principal, IDL.Text)),
+  read_up_to: IDL.Nat64,
 });
 
 export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
@@ -101,8 +159,41 @@ export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
     dropped: IDL.Nat64,
     deferred: IDL.Nat64,
   });
-  const Metrics = IDL.Record({
-    hours: IDL.Vec(IDL.Record({ start: IDL.Nat64, counts: Counts })),
+  const ErrorKind = IDL.Variant({
+    AnonymousRecipient: IDL.Null,
+    BatchTooLarge: IDL.Null,
+    BodyCharacters: IDL.Null,
+    BodyTooLong: IDL.Null,
+    CallFailed: IDL.Null,
+    Evicted: IDL.Null,
+    ExpiredUnseen: IDL.Null,
+    ExpiredUnsent: IDL.Null,
+    ExpiryTooFar: IDL.Null,
+    ExpiryZero: IDL.Null,
+    FunnelInvalid: IDL.Null,
+    InternalCanisterError: IDL.Null,
+    MetadataTooDeep: IDL.Null,
+    NoChannel: IDL.Null,
+    NoSuchRecipient: IDL.Null,
+    NotAuthorizedSender: IDL.Null,
+    NotListedFrontend: IDL.Null,
+    OriginUnset: IDL.Null,
+    OverCapacity: IDL.Null,
+    SenderUnset: IDL.Null,
+    TitleCharacters: IDL.Null,
+    TitleEmpty: IDL.Null,
+    TitleTooLong: IDL.Null,
+    UrlInvalid: IDL.Null,
+    UrlTooLong: IDL.Null,
+  });
+  const NotificationStats = IDL.Record({
+    hours: IDL.Vec(
+      IDL.Record({
+        start: IDL.Nat64,
+        counts: Counts,
+        errors: IDL.Vec(IDL.Tuple(ErrorKind, IDL.Nat64)),
+      }),
+    ),
     funnels: IDL.Vec(IDL.Record({ name: IDL.Text, counts: Counts })),
     backlog: IDL.Nat64,
     misconfigured: IDL.Opt(
@@ -118,14 +209,18 @@ export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
     ),
   });
   return IDL.Service({
-    join: IDL.Func([], [], []),
-    leave: IDL.Func([], [], []),
-    send: IDL.Func([IDL.Text], [], []),
-    mark_read: IDL.Func([IDL.Opt(IDL.Nat64)], [], []),
-    read_up_to: IDL.Func([], [IDL.Nat64], ["query"]),
+    arrive: IDL.Func([], [], []),
+    leave_all: IDL.Func([], [], []),
+    create_channel: IDL.Func([IDL.Text], [IDL.Nat64], []),
+    join: IDL.Func([IDL.Nat64], [], []),
+    leave: IDL.Func([IDL.Nat64], [], []),
+    send: IDL.Func([IDL.Nat64, IDL.Text], [], []),
+    mark_read: IDL.Func([IDL.Nat64, IDL.Opt(IDL.Nat64)], [], []),
+    looking_at: IDL.Func([IDL.Nat64], [], []),
     claim_name: IDL.Func([IDL.Text], [IDL.Text], []),
-    room: IDL.Func([], [RoomType], ["query"]),
-    notification_metrics: IDL.Func([], [Metrics], ["query"]),
+    channels: IDL.Func([], [IDL.Vec(ChannelSummaryType)], ["query"]),
+    channel: IDL.Func([IDL.Nat64], [IDL.Opt(ChannelViewType)], ["query"]),
+    notification_stats: IDL.Func([], [NotificationStats], ["query"]),
     notification_config: IDL.Func(
       [],
       [
@@ -162,3 +257,13 @@ export const authClientOptions: AuthClientCreateOptions = {
 
 /** A reply the service worker could not send, for the page's composer. */
 export const DRAFT_PARAM = "draft";
+
+/** Where a channel opens: the main channel at the root, others under `/c/`. */
+export const channelPath = (id: ChannelId): string =>
+  id === MAIN ? "/" : `/c/${id}`;
+
+/** The channel a path opens; the main channel for any other path. */
+export const channelAt = (path: string): ChannelId => {
+  const match = /^\/c\/(\d+)\/?$/.exec(path);
+  return match?.[1] === undefined ? MAIN : BigInt(match[1]);
+};

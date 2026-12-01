@@ -11,9 +11,14 @@ import {
   initialsOf,
   SCHEME_CACHE,
   SCHEME_KEY,
-  short,
 } from "./avatar";
-import { actorFor, authClientOptions, DRAFT_PARAM } from "./canister";
+import {
+  actorFor,
+  authClientOptions,
+  channelAt,
+  type ChannelId,
+  DRAFT_PARAM,
+} from "./canister";
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -35,7 +40,7 @@ const REPLY_ACTION: ReplyAction = {
   action: REPLY,
   type: "text",
   title: "Reply",
-  placeholder: "Message the room",
+  placeholder: "Reply",
 };
 
 /**
@@ -124,6 +129,12 @@ const senderOf = (data: PushNotificationData): Principal | undefined => {
   }
 };
 
+/** The writer's claimed name, the metadata's `name`, where they have one. */
+const nameOf = (data: PushNotificationData): string | undefined => {
+  const name = data.metadata?.name;
+  return typeof name === "string" ? name : undefined;
+};
+
 /**
  * The sender's avatar as the page draws it: their initials on their hue, in
  * the colour scheme the page last recorded. As
@@ -132,7 +143,7 @@ const senderOf = (data: PushNotificationData): Principal | undefined => {
  */
 const avatarIcon = async (
   sender: Principal,
-  title: string,
+  name: string | undefined,
 ): Promise<string> => {
   const size = 192;
   const canvas = new OffscreenCanvas(size, size);
@@ -150,8 +161,6 @@ const avatarIcon = async (
   context.font = `600 ${size * 0.4}px system-ui, sans-serif`;
   context.textAlign = "center";
   context.textBaseline = "middle";
-  // Without a claimed name, the title is the sender's shortened principal.
-  const name = title === short(sender) ? undefined : title;
   context.fillText(initialsOf(sender, name), size / 2, size / 2 + size * 0.02);
   const blob = await canvas.convertToBlob({ type: "image/png" });
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -172,7 +181,7 @@ self.addEventListener("push", (event) => {
       const icon =
         sender === undefined
           ? undefined
-          : await avatarIcon(sender, title).catch(() => undefined);
+          : await avatarIcon(sender, nameOf(data)).catch(() => undefined);
       // A dot on the installed app's icon until the app sets the exact count.
       await (
         self.navigator as WorkerNavigator & {
@@ -203,12 +212,25 @@ const openApp = async (url: string) => {
   if (tab.url !== url) await tab.navigate(url);
 };
 
-/** Sends the reply as the signed-in user, and marks the room read. */
-const sendReply = async (text: string) => {
+/**
+ * The channel a notification is about: the metadata's `channel`, or else the
+ * one its link opens.
+ */
+const channelOf = (notification: Notification, url: string): ChannelId => {
+  const data = notification.data as PushNotificationData | null;
+  const channel = data?.metadata?.channel;
+  if (typeof channel === "string" && /^\d+$/.test(channel)) {
+    return BigInt(channel);
+  }
+  return channelAt(new URL(url).pathname);
+};
+
+/** Sends the reply as the signed-in user, and marks the channel read. */
+const sendReply = async (channel: ChannelId, text: string) => {
   const identity = await authClient.getIdentity();
   const chat = await actorFor(canisterId(), identity);
-  await chat.send(text);
-  await chat.mark_read([]);
+  await chat.send(channel, text);
+  await chat.mark_read(channel, []);
 };
 
 self.addEventListener("notificationclick", (event: NotificationReplyEvent) => {
@@ -225,7 +247,7 @@ self.addEventListener("notificationclick", (event: NotificationReplyEvent) => {
       if (event.action === REPLY && text !== "") {
         // Where the reply cannot be sent, the app opens with it in the
         // composer, so it is not lost.
-        await sendReply(text).then(
+        await sendReply(channelOf(event.notification, url), text).then(
           () => showReplied(event.notification, text),
           async () => {
             event.notification.close();

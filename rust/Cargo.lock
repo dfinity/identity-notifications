@@ -189,6 +189,7 @@ dependencies = [
  "candid",
  "ic-asset-certification",
  "ic-cdk",
+ "ic-cdk-timers",
  "ic-http-certification",
  "ic-stable-structures",
  "identity-notifications",
