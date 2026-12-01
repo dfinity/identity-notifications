@@ -259,18 +259,22 @@ mixin<system>(state : State.State) {
     armed := null;
     if (flushing) return;
 
-    let config = switch configured {
-      case (#err(why)) { note(why); return };
-      case (#ok(c)) c
-    };
-    let ?signer = sender(config) else { note(#sender); return };
-
+    // Expired content goes, and is counted, whatever the configuration. A
+    // flush that stops at a misconfiguration arms nothing: anything waiting
+    // would wake it again at once.
     let now = Time.now();
     // Internet Identity held them and no channel ever showed them, which is the
     // delivery pipeline's quietest loss.
     for (entry in state.outbox.sweep(now).values()) {
       Flush.count(state.pipeline, entry, #dropped)
     };
+
+    let config = switch configured {
+      case (#err(why)) { note(why); return };
+      case (#ok(c)) c
+    };
+    let ?signer = sender(config) else { note(#sender); return };
+
     state.outbox.promote(now);
     let (batch, expired) = state.outbox.sendable(state.outbox.take(state.batchLimit), now);
     for (entry in expired.values()) {

@@ -346,22 +346,26 @@ async fn flush_once() {
         return;
     }
 
+    // Expired content goes, and is counted, whatever the configuration. A
+    // flush that stops at a misconfiguration arms nothing: anything waiting
+    // would wake it again at once.
+    let now = time();
+    with_store(|store| store.sweep(now));
+
     let config = match configured() {
         Ok(config) => config,
         Err(why) => {
-            note(why, time());
+            note(why, now);
             return;
         }
     };
 
     let Some(sender) = sender(&config) else {
-        note(Misconfigured::Sender, time());
+        note(Misconfigured::Sender, now);
         return;
     };
 
-    let now = time();
     let batch = with_store(|store| {
-        store.sweep(now);
         store.promote(now);
         let batch = store.take(store.batch_limit());
         let (live, _expired) = store.sendable(batch, now);

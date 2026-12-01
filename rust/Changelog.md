@@ -37,6 +37,9 @@
   `metrics()` stops reporting a misconfiguration the operator has fixed. A
   batch it defers whole, as it does while it fetches the application's sender
   list, confirms nothing and leaves it reported.
+* Expired content is freed, and counted as dropped where no channel showed it,
+  while the configuration is broken too, instead of waiting for it to be
+  fixed.
 * At the capacity ceiling, a send evicts only what it needs the room of, in
   one order: notifications waiting to be sent or for a later attempt that no
   channel has shown, the lowest urgency first and within it the soonest to
