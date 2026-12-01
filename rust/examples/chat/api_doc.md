@@ -16,11 +16,15 @@ other members through Internet Identity's notifications.
   an anonymous one.
 - A channel is named by its id, a `nat64`. The main channel's is 0, and ids
   are never reused.
-- Every timestamp (`created_at`, `expires_at`, `joined_at`, `newest_at`, `at`,
-  `read_up_to`, `start`, `since`) is a `nat64` of nanoseconds since the Unix
-  epoch.
+- Every timestamp (`created_at`, `expires_at`, `joined_at`, `at`, `start`,
+  `since`) is a `nat64` of nanoseconds since the Unix epoch.
+- A message has a number, `seq`, its place in its channel: 1 for the first,
+  one more for each after it. Read positions (`read_up_to`, `newest_seq`,
+  `mark_read`'s argument) are message numbers, zero for none.
 - Text is UTF-8. A message is cut to its first 500 characters, a channel's
   name and a person's name to their first 32; none is refused for length.
+  Names lose control, bidirectional-formatting and zero-width characters
+  before anything else, so two names that look alike are the same name.
 - Refusals are traps whose message is one of the quoted phrases below.
 
 ## Methods
@@ -40,24 +44,25 @@ other members through Internet Identity's notifications.
 already` while there are 50, the main one included.
 - `join : (nat64) -> ()` puts the caller in a channel, which is what makes
   them a recipient of what others send there. Joining again changes nothing.
-  Refused with `no such channel`, or `the channel is full` once 100
-  principals are in.
+  Refused with `no such channel`; a channel has no limit on its members.
 - `leave : (nat64) -> ()` takes the caller out of a channel and dismisses
   their notification for it. Nothing happens for a caller who is not in.
 - `send : (nat64, text) -> ()` posts a message. Refused with `no such
 channel`, or `join the channel first` for a caller who is not in. It
-  notifies every other member except one whose page reported looking at the
-  channel in the last 10 seconds: the title is the writer's name, or the ends
+  notifies the other members, except one whose page reported looking at the
+  channel in the last 10 seconds, and at most the 1000 most recently active
+  (who last joined, wrote, read or looked at the channel): the title is the writer's name, or the ends
   of their principal without one, then `in #` and the channel's name; the body
   is the text; the link opens the channel, at this app's origin, under `/c/`
   and the id, or at the root for the main channel; its metadata, which only
   the recipient reads, is the map `{ sender: <the writer's principal as text>,
-channel: <the channel's id as text>, name: <the writer's name, where they
-claimed one> }`. Every member has one notification per channel (key
+channel: <the channel's id as text>, seq: <the message's number as text>,
+name: <the writer's name, where they claimed one> }`. Every member has one notification per channel (key
   `channel-` and the id): a newer message replaces the one before it, still
   undelivered or already shown. It is worth delivering for a day.
 - `mark_read : (nat64, opt nat64) -> ()` says the caller has read the
-  channel up to the message at that time, or up to now where it is null. It
+  channel up to the message with that number, or up to the newest where it
+  is null. It
   becomes their read position there, which never moves back. Their
   notification for the channel is dismissed unless a message from somebody
   else came in after it. Nothing is recorded for a caller who is not in the
@@ -68,17 +73,19 @@ claimed one> }`. Every member has one notification per channel (key
   minute. Nothing is recorded for a caller who is not in the channel.
 - `claim_name : (text) -> (text)` names the caller, replacing any name they
   had, and returns the name given: as written when nobody else holds it,
-  otherwise the first free one of `name_1`, `name_2`, … Names are compared
-  without regard to case. Refused with `a name needs at least one character`
+  otherwise the first free one of `name_1`, `name_2`, …, cut so that the
+  name and its suffix fit 32 characters. Names are compared without regard
+  to case. Refused with `a name needs at least one character`
   for blank input. A name is kept until the caller claims another.
 - `channels : () -> (vec ChannelSummary) query` returns every channel, the
   main one first, then the newest first: its name, when it was created and
   when it is deleted (null for the main channel), how many members it has,
-  when its newest message was sent, whether the caller is in it, and how many
+  its newest message's number, whether the caller is in it, and how many
   messages from others came in after the caller's read position there.
 - `channel : (nat64) -> (opt ChannelView) query` returns one channel, or null
   for one that does not exist or no longer does: its members with when they
-  joined, the newest 100 messages oldest first (`from`, `at`, `text`),
+  joined, the newest 100 messages oldest first (`seq`, `from`, `at`,
+  `text`),
   `names`, the claimed names of the members and of whoever wrote a message
   still shown, and `read_up_to`, the caller's read position, zero for none.
   Nothing announces a new message to a caller; read the channel again (the
@@ -96,13 +103,11 @@ claimed one> }`. Every member has one notification per channel (key
   counted and dropped.
 - `http_request` serves the page (also for every path under `/c/`), its
   service worker (`/sw.js`), its web app manifest and icons, and the
-  `/.well-known/` files. The page comes with the `ic_env` cookie, as from an
-  asset canister: the network's root key and the canister's `PUBLIC_`
-  variables, `PUBLIC_II_CANISTER_ID` and `PUBLIC_II_AUTHORIZE_URL` among them,
-  which name the Internet Identity the page signs in with.
-- `_internet_identity_notification_content`, `_received` and `_opened` exist
-  for Internet Identity alone, which signs its calls; any other caller gets
-  null or nothing.
+  `/.well-known/` files. The page comes with the `ic_env` cookie, for every
+  path, as from an asset canister: the network's root key and the canister's
+  `PUBLIC_` variables. `PUBLIC_CANISTER_ID:notification_chat` names this
+  canister, and `PUBLIC_II_CANISTER_ID` and `PUBLIC_II_AUTHORIZE_URL` the
+  Internet Identity the page signs in with.
 
 ## What persists and what can be undone
 

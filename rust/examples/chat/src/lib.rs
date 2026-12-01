@@ -12,7 +12,7 @@
 //! origin.
 
 use candid::{CandidType, Deserialize, Principal};
-use channels::{ChannelId, Channels, Deleted, Posted, Refused, MAIN};
+use channels::{ChannelId, Channels, Deleted, Posted, Refused, Seq, MAIN};
 use ic_asset_certification::{Asset, AssetConfig, AssetEncoding, AssetFallbackConfig, AssetRouter};
 use ic_cdk::api::{canister_self, certified_data_set, data_certificate, msg_caller, time, trap};
 use ic_cdk::{init, post_upgrade, pre_upgrade, query, update};
@@ -37,6 +37,10 @@ const NAMES_MEMORY: MemoryId = MemoryId::new(3);
 const CHANNELS_MEMORY: MemoryId = MemoryId::new(7);
 /// Who has signed in before, so only a first sign-in joins the main channel.
 const ARRIVED_MEMORY: MemoryId = MemoryId::new(8);
+/// Who holds each name, by the key names are compared under.
+const NAME_OWNERS_MEMORY: MemoryId = MemoryId::new(9);
+/// The next suffix to try for each name, by its key.
+const NAME_SUFFIXES_MEMORY: MemoryId = MemoryId::new(10);
 
 /// How often channels and main channel messages a day old are deleted.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -82,6 +86,16 @@ thread_local! {
     static ARRIVED: RefCell<StableBTreeMap<Principal, u64, Memory>> = RefCell::new(
         StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(ARRIVED_MEMORY))),
     );
+    /// The names taken, so a claim looks a name up rather than reading
+    /// every name there is.
+    static NAME_OWNERS: RefCell<StableBTreeMap<String, Principal, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(NAME_OWNERS_MEMORY))),
+    );
+    /// Where the suffixes for a taken name go on from, so the next Alice is a
+    /// lookup or two away however many Alices there are.
+    static NAME_SUFFIXES: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(NAME_SUFFIXES_MEMORY))),
+    );
 }
 
 #[init]
@@ -102,12 +116,36 @@ fn pre_upgrade() {
 
 #[post_upgrade]
 fn post_upgrade() {
-    let channels = SAVED_CHANNELS
-        .with_borrow_mut(|memory| memory.remove(&0))
-        .map(|saved| candid::decode_one(&saved).expect("the saved channels decode"))
-        .unwrap_or_else(|| Channels::new(time()));
+    let saved = SAVED_CHANNELS.with_borrow_mut(|memory| memory.remove(&0));
+    let channels = match saved.map(|saved| candid::decode_one::<Channels>(&saved)) {
+        Some(Ok(channels)) => channels,
+        // Channels saved in a form this version does not read start over, and
+        // so does who has arrived, so everyone's next sign-in puts them back
+        // in the main channel.
+        Some(Err(_)) => {
+            ARRIVED.with_borrow_mut(|arrived| arrived.clear_new());
+            Channels::new(time())
+        }
+        None => Channels::new(time()),
+    };
     CHANNELS.with_borrow_mut(|current| *current = channels);
+    index_names();
     start();
+}
+
+/// Fills the index of taken names from the names, where it is empty and
+/// names are not: it is kept beside them from the first claim on.
+fn index_names() {
+    if NAME_OWNERS.with_borrow(|owners| !owners.is_empty()) {
+        return;
+    }
+    NAMES.with_borrow(|names| {
+        NAME_OWNERS.with_borrow_mut(|owners| {
+            for entry in names.iter() {
+                owners.insert(names::key(&entry.value()), *entry.key());
+            }
+        })
+    });
 }
 
 /// What both a fresh install and an upgrade set up: the frontend, the
@@ -221,14 +259,13 @@ fn send(channel: ChannelId, text: String) {
     }
 }
 
-/// The caller has read the channel up to the message at `up_to`, or up to now
-/// where it is absent. Their notification for the channel is dismissed unless
+/// The caller has read the channel up to message `up_to`, by its number, or
+/// up to the newest where it is absent. Their notification for the channel is dismissed unless
 /// a message from somebody else came in after that. Nothing is recorded for
 /// somebody who is not in the channel.
 #[update]
-fn mark_read(channel: ChannelId, up_to: Option<u64>) {
-    let up_to = up_to.unwrap_or_else(time);
-    let unread = change(|channels, who, _| Ok(channels.read(channel, who, up_to)));
+fn mark_read(channel: ChannelId, up_to: Option<Seq>) {
+    let unread = change(|channels, who, now| Ok(channels.read(channel, who, up_to, now)));
     if unread == Some(0) {
         notifications::dismiss(msg_caller(), &channel_key(channel));
     }
@@ -255,8 +292,8 @@ pub struct ChannelSummary {
     /// When the channel is deleted; none for the main channel.
     pub expires_at: Option<u64>,
     pub member_count: u64,
-    /// When the newest message was sent.
-    pub newest_at: Option<u64>,
+    /// The newest message's number; zero for none yet.
+    pub newest_seq: Seq,
     pub is_member: bool,
     /// Messages from others after the caller's read position.
     pub unread: u64,
@@ -276,7 +313,7 @@ fn channels() -> Vec<ChannelSummary> {
                 created_at: channel.created_at,
                 expires_at: channels::expires_at(*id, channel),
                 member_count: channel.members.len() as u64,
-                newest_at: channel.messages.last().map(|message| message.at),
+                newest_seq: channel.newest_seq(),
                 is_member: channel.is_member(caller),
                 unread: channel.unread_by(caller) as u64,
             })
@@ -304,8 +341,9 @@ pub struct ChannelView {
     pub messages: Vec<channels::Message>,
     /// The claimed names of the members and of whoever wrote a message here.
     pub names: Vec<(Principal, String)>,
-    /// The time of the newest message the caller has read here; zero for none.
-    pub read_up_to: u64,
+    /// The number of the newest message the caller has read here; zero for
+    /// none.
+    pub read_up_to: Seq,
 }
 
 /// A channel with the names of everyone in it or heard in it; none for a
@@ -316,8 +354,8 @@ fn channel(id: ChannelId) -> Option<ChannelView> {
     let channel = CHANNELS.with_borrow(|channels| channels.get(id).cloned())?;
     let mut named: Vec<Principal> = channel
         .members
-        .iter()
-        .map(|member| member.who)
+        .keys()
+        .copied()
         .chain(channel.messages.iter().map(|message| message.from))
         .collect();
     named.sort();
@@ -331,14 +369,18 @@ fn channel(id: ChannelId) -> Option<ChannelView> {
             .member(caller)
             .map(|member| member.read_up_to)
             .unwrap_or(0),
-        members: channel
-            .members
-            .iter()
-            .map(|member| MemberView {
-                who: member.who,
-                joined_at: member.joined_at,
-            })
-            .collect(),
+        members: {
+            let mut members: Vec<MemberView> = channel
+                .members
+                .iter()
+                .map(|(who, member)| MemberView {
+                    who: *who,
+                    joined_at: member.joined_at,
+                })
+                .collect();
+            members.sort_by_key(|member| member.joined_at);
+            members
+        },
         names: named
             .into_iter()
             .filter_map(|who| name_of(who).map(|name| (who, name)))
@@ -355,18 +397,35 @@ fn channel(id: ChannelId) -> Option<ChannelView> {
 #[update]
 fn claim_name(wanted: String) -> String {
     let who = signed_in_caller();
-    NAMES.with_borrow_mut(|names| {
-        let taken_by_others = |candidate: &str| {
-            names
-                .iter()
-                .any(|entry| *entry.key() != who && names::same(&entry.value(), candidate))
-        };
-        let Some(name) = names::assign(&wanted, taken_by_others) else {
-            trap("a name needs at least one character");
-        };
-        names.insert(who, name.clone());
-        name
-    })
+    let Some(assigned) = NAME_OWNERS.with_borrow(|owners| {
+        NAME_SUFFIXES.with_borrow(|suffixes| {
+            names::assign(
+                &wanted,
+                |key| {
+                    owners
+                        .get(&key.to_string())
+                        .is_some_and(|owner| owner != who)
+                },
+                |key| suffixes.get(&key.to_string()).unwrap_or(1),
+            )
+        })
+    }) else {
+        trap("a name needs at least one character");
+    };
+    let previous = NAMES.with_borrow_mut(|names| names.insert(who, assigned.name.clone()));
+    NAME_OWNERS.with_borrow_mut(|owners| {
+        if let Some(previous) = previous {
+            let previous = names::key(&previous);
+            if owners.get(&previous) == Some(who) {
+                owners.remove(&previous);
+            }
+        }
+        owners.insert(names::key(&assigned.name), who);
+    });
+    if let Some((key, next)) = assigned.next_suffix {
+        NAME_SUFFIXES.with_borrow_mut(|suffixes| suffixes.insert(key, next));
+    }
+    assigned.name
 }
 
 fn name_of(who: Principal) -> Option<String> {
@@ -408,6 +467,12 @@ fn notification_of(posted: &Posted) -> Notification {
         (
             "channel".to_string(),
             Value::Text(posted.channel.to_string()),
+        ),
+        // The message's number: a reply from the notification marks the
+        // channel read up to it, and not past what was shown.
+        (
+            "seq".to_string(),
+            Value::Text(posted.message.seq.to_string()),
         ),
     ];
     if let Some(name) = name {
@@ -488,6 +553,10 @@ fn env_cookie() -> String {
     {
         use ic_cdk::api::{env_var_count, env_var_name, env_var_value, root_key};
 
+        /// Where the cookie names this canister, as icp-cli names a canister
+        /// of the project: by the name `icp.yaml` gives it.
+        const OWN_ID_VARIABLE: &str = "PUBLIC_CANISTER_ID:notification_chat";
+
         let mut public: Vec<(String, String)> = (0..env_var_count())
             .map(env_var_name)
             .filter(|name| name.starts_with("PUBLIC_"))
@@ -496,6 +565,11 @@ fn env_cookie() -> String {
                 (name, value)
             })
             .collect();
+        // The page's own canister, which icp-cli names here on a deploy; set
+        // where it did not, as the page reads it from nowhere else.
+        if !public.iter().any(|(name, _)| name == OWN_ID_VARIABLE) {
+            public.push((OWN_ID_VARIABLE.to_string(), canister_self().to_text()));
+        }
         public.sort();
         ic_env_cookie(&root_key(), &public)
     }
@@ -523,7 +597,9 @@ fn ic_env_cookie(root_key: &[u8], public: &[(String, String)]) -> String {
             }
         })
         .collect();
-    format!("ic_env={encoded}; SameSite=Lax")
+    // One cookie for every path, so the page at `/c/<id>` reads the one the
+    // root sets rather than one of its own.
+    format!("ic_env={encoded}; Path=/; SameSite=Lax")
 }
 
 /// An environment variable the canister was deployed with, where it is set
@@ -595,19 +671,6 @@ fn static_headers() -> Vec<(String, String)> {
     vec![("Access-Control-Allow-Origin".to_string(), "*".to_string())]
 }
 
-/// Tells the page which canister it is served by, which its host does not
-/// always say: a custom domain, or the local gateway's name-based URL.
-fn name_canister(html: &str) -> String {
-    html.replacen(
-        "<head>",
-        &format!(
-            r#"<head><meta name="canister-id" content="{}">"#,
-            canister_self().to_text()
-        ),
-        1,
-    )
-}
-
 /// Every file under `dir`, with its path relative to the embedded root.
 fn files_in(dir: &'static Dir<'static>) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<(String, Vec<u8>)> = dir
@@ -653,11 +716,6 @@ fn init_assets() {
 
     for (path, content) in files_in(&ASSET_DIR) {
         let is_html = path.ends_with(".html");
-        let content = if is_html {
-            name_canister(std::str::from_utf8(&content).expect("HTML is UTF-8")).into_bytes()
-        } else {
-            content
-        };
         // Vite names everything but the page by its hash, so it never changes
         // under a URL; the page does, and is what names the rest.
         let cache = if path.starts_with("assets/") {
@@ -780,7 +838,7 @@ mod tests {
             "ic_env=ic%5Froot%5Fkey%3D0aff\
              %26PUBLIC%5FII%5FAUTHORIZE%5FURL%3Dhttps%3A%2F%2Fbeta%2Eid%2Eai%2Fauthorize\
              %26PUBLIC%5FII%5FCANISTER%5FID%3Dfgte5%2Dciaaa%2Daaaad%2Daaatq%2Dcai\
-             ; SameSite=Lax"
+             ; Path=/; SameSite=Lax"
         );
     }
 

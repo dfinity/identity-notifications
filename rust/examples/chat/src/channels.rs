@@ -6,10 +6,17 @@
 //! [`Channels::prune`] who was in a channel that is gone; the canister sends
 //! and dismisses.
 
+use crate::names::{key, visible, MAX_NAME_CHARS};
 use candid::{CandidType, Deserialize, Principal};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 pub type ChannelId = u64;
+
+/// A message's place in its channel: 1 for the first, one more for each
+/// after it. Read positions are kept in these, not in times, since several
+/// messages can share a time.
+pub type Seq = u64;
 
 /// The channel everyone is put in on their first sign-in. It is never
 /// deleted; only its messages age out.
@@ -20,17 +27,16 @@ pub const MAIN_NAME: &str = "main";
 /// Creating another is refused at this many, until the oldest is deleted.
 pub const MAX_CHANNELS: usize = 50;
 
-/// Beyond this a join is refused rather than evicting somebody.
-pub const MAX_MEMBERS: usize = 100;
-
 /// Only the newest are kept; a channel is read whole by `channel`.
 pub const MAX_MESSAGES: usize = 100;
 
 /// Characters, not bytes. A longer message is cut, not refused.
 pub const MAX_TEXT_CHARS: usize = 500;
 
-/// Characters, not bytes. A longer name is cut, not refused.
-pub const MAX_NAME_CHARS: usize = 32;
+/// The most members a message notifies, the most recently active first. Each
+/// notification is a push Internet Identity sends out, and a channel has no
+/// limit on its members.
+pub const MAX_RECIPIENTS: usize = 1000;
 
 /// How long a channel lives after it is created, and a message in the main
 /// channel after it is sent: a day.
@@ -43,17 +49,19 @@ pub const LOOKING_NS: u64 = 10 * 1_000_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Deserialize)]
 pub struct Member {
-    pub who: Principal,
     /// Nanoseconds since the epoch.
     pub joined_at: u64,
-    /// The time of the newest message they have read; zero for none.
-    pub read_up_to: u64,
+    /// The newest message they have read; zero for none.
+    pub read_up_to: Seq,
     /// When their page last reported looking at the channel.
     pub looked_at: Option<u64>,
+    /// When they last joined, wrote, read or looked at the channel.
+    pub active_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Deserialize)]
 pub struct Message {
+    pub seq: Seq,
     pub from: Principal,
     /// Nanoseconds since the epoch.
     pub at: u64,
@@ -65,8 +73,10 @@ pub struct Channel {
     pub name: String,
     /// Nanoseconds since the epoch.
     pub created_at: u64,
-    pub members: Vec<Member>,
+    pub members: BTreeMap<Principal, Member>,
     pub messages: Vec<Message>,
+    /// The number the next message gets.
+    pub next_seq: Seq,
 }
 
 impl Channel {
@@ -74,21 +84,23 @@ impl Channel {
         Channel {
             name,
             created_at: now,
-            members: Vec::new(),
+            members: BTreeMap::new(),
             messages: Vec::new(),
+            next_seq: 1,
         }
     }
 
     pub fn member(&self, who: Principal) -> Option<&Member> {
-        self.members.iter().find(|member| member.who == who)
-    }
-
-    fn member_mut(&mut self, who: Principal) -> Option<&mut Member> {
-        self.members.iter_mut().find(|member| member.who == who)
+        self.members.get(&who)
     }
 
     pub fn is_member(&self, who: Principal) -> bool {
-        self.member(who).is_some()
+        self.members.contains_key(&who)
+    }
+
+    /// The newest message's number; zero for none yet.
+    pub fn newest_seq(&self) -> Seq {
+        self.next_seq - 1
     }
 
     /// Messages from somebody else after `who`'s read position.
@@ -98,7 +110,7 @@ impl Channel {
         };
         self.messages
             .iter()
-            .filter(|message| message.from != who && message.at > member.read_up_to)
+            .filter(|message| message.from != who && message.seq > member.read_up_to)
             .count()
     }
 }
@@ -112,7 +124,6 @@ pub fn expires_at(id: ChannelId, channel: &Channel) -> Option<u64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     NoSuchChannel,
-    ChannelFull,
     NotAMember,
     TooManyChannels,
     BlankName,
@@ -123,7 +134,6 @@ impl Refused {
     pub fn message(self) -> &'static str {
         match self {
             Refused::NoSuchChannel => "no such channel",
-            Refused::ChannelFull => "the channel is full",
             Refused::NotAMember => "join the channel first",
             Refused::TooManyChannels => "there are 50 channels already",
             Refused::BlankName => "a channel name needs at least one character",
@@ -138,7 +148,8 @@ pub struct Posted {
     pub channel: ChannelId,
     pub channel_name: String,
     pub message: Message,
-    /// Every member but the author and those looking at the channel.
+    /// The other members not looking at the channel, the most recently
+    /// active first, at most [`MAX_RECIPIENTS`] of them.
     pub recipients: Vec<Principal>,
 }
 
@@ -174,24 +185,26 @@ impl Channels {
         self.channels.get_mut(&id).ok_or(Refused::NoSuchChannel)
     }
 
-    /// Creates a channel named `wanted`, trimmed and cut to
-    /// [`MAX_NAME_CHARS`], with its creator as its first member. Names are
-    /// unique without regard to case.
+    fn member_mut(&mut self, id: ChannelId, who: Principal) -> Option<&mut Member> {
+        self.channels.get_mut(&id)?.members.get_mut(&who)
+    }
+
+    /// Creates a channel named `wanted`, as [`visible`] keeps it, with its
+    /// creator as its first member. Names are unique under [`key`].
     pub fn create(
         &mut self,
         wanted: &str,
         creator: Principal,
         now: u64,
     ) -> Result<ChannelId, Refused> {
-        let name: String = wanted.trim().chars().take(MAX_NAME_CHARS).collect();
-        let name = name.trim_end().to_string();
+        let name = visible(wanted, MAX_NAME_CHARS);
         if name.is_empty() {
             return Err(Refused::BlankName);
         }
         if self
             .channels
             .values()
-            .any(|channel| channel.name.to_lowercase() == name.to_lowercase())
+            .any(|channel| key(&channel.name) == key(&name))
         {
             return Err(Refused::NameTaken);
         }
@@ -207,18 +220,11 @@ impl Channels {
 
     /// Joins, or does nothing for somebody already in.
     pub fn join(&mut self, id: ChannelId, who: Principal, now: u64) -> Result<(), Refused> {
-        let channel = self.get_mut(id)?;
-        if channel.is_member(who) {
-            return Ok(());
-        }
-        if channel.members.len() >= MAX_MEMBERS {
-            return Err(Refused::ChannelFull);
-        }
-        channel.members.push(Member {
-            who,
+        self.get_mut(id)?.members.entry(who).or_insert(Member {
             joined_at: now,
             read_up_to: 0,
             looked_at: None,
+            active_at: now,
         });
         Ok(())
     }
@@ -226,12 +232,8 @@ impl Channels {
     /// Whether `who` was in the channel; nothing happens for somebody who
     /// was not.
     pub fn leave(&mut self, id: ChannelId, who: Principal) -> bool {
-        let Ok(channel) = self.get_mut(id) else {
-            return false;
-        };
-        let before = channel.members.len();
-        channel.members.retain(|member| member.who != who);
-        channel.members.len() != before
+        self.get_mut(id)
+            .is_ok_and(|channel| channel.members.remove(&who).is_some())
     }
 
     /// Takes `who` out of every channel, and returns the ones they were in.
@@ -243,22 +245,28 @@ impl Channels {
     /// Records that a member's page is showing the channel. Nothing happens
     /// for somebody who is not in it.
     pub fn look(&mut self, id: ChannelId, who: Principal, now: u64) {
-        if let Some(member) = self
-            .channels
-            .get_mut(&id)
-            .and_then(|channel| channel.member_mut(who))
-        {
+        if let Some(member) = self.member_mut(id, who) {
             member.looked_at = Some(now);
+            member.active_at = now;
         }
     }
 
-    /// Moves a member's read position up to `up_to`; it never moves back.
-    /// Returns how many messages from others they still have unread there, or
-    /// `None` for somebody who is not in the channel.
-    pub fn read(&mut self, id: ChannelId, who: Principal, up_to: u64) -> Option<usize> {
+    /// Moves a member's read position up to message `up_to`, or to the newest
+    /// where it is `None`; it never moves back. Returns how many messages
+    /// from others they still have unread there, or `None` for somebody who
+    /// is not in the channel.
+    pub fn read(
+        &mut self,
+        id: ChannelId,
+        who: Principal,
+        up_to: Option<Seq>,
+        now: u64,
+    ) -> Option<usize> {
         let channel = self.channels.get_mut(&id)?;
-        let member = channel.member_mut(who)?;
-        member.read_up_to = member.read_up_to.max(up_to);
+        let newest = channel.newest_seq();
+        let member = channel.members.get_mut(&who)?;
+        member.read_up_to = member.read_up_to.max(up_to.unwrap_or(newest).min(newest));
+        member.active_at = now;
         Some(channel.unread_by(who))
     }
 
@@ -272,36 +280,43 @@ impl Channels {
         now: u64,
     ) -> Result<Posted, Refused> {
         let channel = self.get_mut(id)?;
-        if !channel.is_member(from) {
+        let Some(author) = channel.members.get_mut(&from) else {
             return Err(Refused::NotAMember);
-        }
+        };
+        author.active_at = now;
 
         let message = Message {
+            seq: channel.next_seq,
             from,
             at: now,
             text: text.chars().take(MAX_TEXT_CHARS).collect(),
         };
+        channel.next_seq += 1;
         channel.messages.push(message.clone());
         if channel.messages.len() > MAX_MESSAGES {
             let surplus = channel.messages.len() - MAX_MESSAGES;
             channel.messages.drain(..surplus);
         }
 
+        let mut recipients: Vec<(Principal, u64)> = channel
+            .members
+            .iter()
+            .filter(|(who, _)| **who != from)
+            .filter(|(_, member)| {
+                member
+                    .looked_at
+                    .is_none_or(|looked_at| now.saturating_sub(looked_at) >= LOOKING_NS)
+            })
+            .map(|(who, member)| (*who, member.active_at))
+            .collect();
+        recipients.sort_by_key(|(_, active_at)| Reverse(*active_at));
+        recipients.truncate(MAX_RECIPIENTS);
+
         Ok(Posted {
             channel: id,
             channel_name: channel.name.clone(),
             message,
-            recipients: channel
-                .members
-                .iter()
-                .filter(|member| member.who != from)
-                .filter(|member| {
-                    member
-                        .looked_at
-                        .is_none_or(|looked_at| now.saturating_sub(looked_at) >= LOOKING_NS)
-                })
-                .map(|member| member.who)
-                .collect(),
+            recipients: recipients.into_iter().map(|(who, _)| who).collect(),
         })
     }
 
@@ -323,11 +338,7 @@ impl Channels {
             .filter_map(|id| self.channels.remove(&id).map(|channel| (id, channel)))
             .map(|(id, channel)| Deleted {
                 channel: id,
-                members: channel
-                    .members
-                    .into_iter()
-                    .map(|member| member.who)
-                    .collect(),
+                members: channel.members.into_keys().collect(),
             })
             .collect()
     }
@@ -344,8 +355,12 @@ mod tests {
     fn members_of(channels: &Channels, id: ChannelId) -> Vec<Principal> {
         channels
             .get(id)
-            .map(|channel| channel.members.iter().map(|member| member.who).collect())
+            .map(|channel| channel.members.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    fn unread(channels: &Channels, id: ChannelId, who: Principal) -> Option<usize> {
+        channels.get(id).map(|channel| channel.unread_by(who))
     }
 
     #[test]
@@ -364,6 +379,13 @@ mod tests {
         assert_eq!(channels.join(MAIN, member(1), 20), Ok(()));
         channels.join(MAIN, member(2), 30).unwrap();
 
+        assert_eq!(
+            channels
+                .get(MAIN)
+                .and_then(|main| main.member(member(1)))
+                .map(|member| member.joined_at),
+            Some(10)
+        );
         assert!(channels.leave(MAIN, member(1)));
         assert!(!channels.leave(MAIN, member(3)));
         assert!(!channels.leave(42, member(2)));
@@ -372,18 +394,39 @@ mod tests {
     }
 
     #[test]
-    fn a_full_channel_refuses_the_next_member_until_somebody_leaves() {
+    fn anyone_can_join_however_many_are_in() {
         let mut channels = Channels::new(0);
-        for n in 0..MAX_MEMBERS as u64 {
+        for n in 0..5_000 {
             assert_eq!(channels.join(MAIN, member(n), n), Ok(()));
         }
-        let next = member(MAX_MEMBERS as u64);
+        assert_eq!(members_of(&channels, MAIN).len(), 5_000);
+    }
 
-        assert_eq!(channels.join(MAIN, next, 1_000), Err(Refused::ChannelFull));
-        assert_eq!(channels.join(MAIN, member(0), 1_000), Ok(()), "already in");
+    #[test]
+    fn a_message_notifies_the_most_recently_active_members_up_to_the_limit() {
+        let mut channels = Channels::new(0);
+        let total = MAX_RECIPIENTS as u64 + 200;
+        for n in 1..=total {
+            channels.join(MAIN, member(n), n).unwrap();
+        }
+        // The oldest joiners come back: they are now the most recently active.
+        for n in 1..=100 {
+            channels.read(MAIN, member(n), None, 10_000 + n);
+        }
 
-        channels.leave(MAIN, member(0));
-        assert_eq!(channels.join(MAIN, next, 1_000), Ok(()));
+        let posted = channels.post(MAIN, member(total), "hi", 20_000).unwrap();
+
+        assert_eq!(posted.recipients.len(), MAX_RECIPIENTS);
+        assert_eq!(posted.recipients.first(), Some(&member(100)));
+        assert!(posted.recipients.contains(&member(1)));
+        assert!(
+            !posted.recipients.contains(&member(total)),
+            "not the author"
+        );
+        assert!(
+            !posted.recipients.contains(&member(101)),
+            "the least recently active are left out"
+        );
     }
 
     #[test]
@@ -419,6 +462,25 @@ mod tests {
     }
 
     #[test]
+    fn hidden_characters_do_not_make_a_channel_name_another() {
+        let mut channels = Channels::new(0);
+        channels.create("design", member(1), 0).unwrap();
+
+        assert_eq!(
+            channels.create("design\u{200B}", member(2), 0),
+            Err(Refused::NameTaken)
+        );
+        assert_eq!(
+            channels.create("\u{202E}DESIGN", member(2), 0),
+            Err(Refused::NameTaken)
+        );
+        assert_eq!(
+            channels.create("\u{200B}\u{2066}", member(2), 0),
+            Err(Refused::BlankName)
+        );
+    }
+
+    #[test]
     fn creating_is_refused_at_fifty_channels_and_ids_are_never_reused() {
         let mut channels = Channels::new(0);
         let mut last = MAIN;
@@ -449,11 +511,13 @@ mod tests {
             .post(MAIN, member(2), "hello", 1_000 + LOOKING_NS)
             .unwrap();
 
-        assert_eq!(posted.recipients, vec![member(1), member(4)]);
+        let mut recipients = posted.recipients.clone();
+        recipients.sort();
+        assert_eq!(recipients, vec![member(1), member(4)]);
         assert_eq!(posted.channel_name, "main");
         assert_eq!(
-            channels.get(MAIN).map(|channel| channel.members.len()),
-            Some(4),
+            members_of(&channels, MAIN).len(),
+            4,
             "a report from somebody who is not in adds nobody"
         );
     }
@@ -503,6 +567,37 @@ mod tests {
     }
 
     #[test]
+    fn messages_are_numbered_in_order_whatever_their_times() {
+        let mut channels = Channels::new(0);
+        channels.join(MAIN, member(1), 0).unwrap();
+        let side = channels.create("side", member(1), 0).unwrap();
+
+        let first = channels.post(MAIN, member(1), "a", 5).unwrap().message.seq;
+        let second = channels.post(MAIN, member(1), "b", 5).unwrap().message.seq;
+        let elsewhere = channels.post(side, member(1), "c", 5).unwrap().message.seq;
+
+        assert_eq!((first, second), (1, 2));
+        assert_eq!(elsewhere, 1, "each channel counts its own");
+    }
+
+    #[test]
+    fn a_message_at_the_same_time_as_a_read_is_still_unread() {
+        let mut channels = Channels::new(0);
+        channels.join(MAIN, member(1), 0).unwrap();
+        channels.join(MAIN, member(2), 0).unwrap();
+        let seen = channels
+            .post(MAIN, member(2), "seen", 100)
+            .unwrap()
+            .message
+            .seq;
+        channels.read(MAIN, member(1), Some(seen), 100);
+
+        channels.post(MAIN, member(2), "new", 100).unwrap();
+
+        assert_eq!(unread(&channels, MAIN, member(1)), Some(1));
+    }
+
+    #[test]
     fn reading_moves_forward_only_and_counts_what_is_left() {
         let mut channels = Channels::new(0);
         channels.join(MAIN, member(1), 0).unwrap();
@@ -511,11 +606,32 @@ mod tests {
         channels.post(MAIN, member(1), "mine", 15).unwrap();
         channels.post(MAIN, member(2), "b", 20).unwrap();
 
-        assert_eq!(channels.read(MAIN, member(1), 10), Some(1));
-        assert_eq!(channels.read(MAIN, member(1), 5), Some(1), "never back");
-        assert_eq!(channels.read(MAIN, member(1), 20), Some(0));
-        assert_eq!(channels.read(MAIN, member(3), 20), None);
-        assert_eq!(channels.read(7, member(1), 20), None);
+        assert_eq!(channels.read(MAIN, member(1), Some(1), 30), Some(1));
+        assert_eq!(
+            channels.read(MAIN, member(1), Some(0), 30),
+            Some(1),
+            "never back"
+        );
+        assert_eq!(channels.read(MAIN, member(1), Some(3), 30), Some(0));
+        assert_eq!(channels.read(MAIN, member(3), Some(3), 30), None);
+        assert_eq!(channels.read(7, member(1), Some(3), 30), None);
+    }
+
+    #[test]
+    fn reading_up_to_now_or_past_the_newest_stops_at_the_newest() {
+        let mut channels = Channels::new(0);
+        channels.join(MAIN, member(1), 0).unwrap();
+        channels.join(MAIN, member(2), 0).unwrap();
+        channels.post(MAIN, member(2), "a", 10).unwrap();
+
+        assert_eq!(channels.read(MAIN, member(1), Some(99), 20), Some(0));
+        channels.post(MAIN, member(2), "b", 30).unwrap();
+        assert_eq!(
+            unread(&channels, MAIN, member(1)),
+            Some(1),
+            "a read past the newest does not cover what comes next"
+        );
+        assert_eq!(channels.read(MAIN, member(1), None, 40), Some(0));
     }
 
     #[test]
@@ -526,19 +642,19 @@ mod tests {
         let side = channels.create("side", member(2), 0).unwrap();
         channels.join(side, member(1), 0).unwrap();
         channels.post(MAIN, member(2), "in main", 10).unwrap();
-        channels.post(side, member(2), "in side", 20).unwrap();
+        let in_side = channels
+            .post(side, member(2), "in side", 20)
+            .unwrap()
+            .message
+            .seq;
 
-        assert_eq!(channels.read(side, member(1), 20), Some(0));
+        assert_eq!(channels.read(side, member(1), Some(in_side), 30), Some(0));
 
-        let unread = |id| channels.get(id).map(|channel| channel.unread_by(member(1)));
-        assert_eq!(unread(side), Some(0));
-        assert_eq!(unread(MAIN), Some(1), "reading side leaves main unread");
+        assert_eq!(unread(&channels, side, member(1)), Some(0));
         assert_eq!(
-            channels
-                .get(MAIN)
-                .and_then(|main| main.member(member(1)))
-                .map(|member| member.read_up_to),
-            Some(0)
+            unread(&channels, MAIN, member(1)),
+            Some(1),
+            "reading side leaves main unread"
         );
     }
 
@@ -548,10 +664,13 @@ mod tests {
         channels.join(MAIN, member(1), 0).unwrap();
         channels.join(MAIN, member(2), 0).unwrap();
         channels.post(MAIN, member(2), "a", 10).unwrap();
-        let newest = channels.post(MAIN, member(2), "b", 11).unwrap().message.at;
+        let newest = channels.post(MAIN, member(2), "b", 11).unwrap().message.seq;
 
-        assert_eq!(channels.read(MAIN, member(1), newest - 1), Some(1));
-        assert_eq!(channels.read(MAIN, member(1), newest), Some(0));
+        assert_eq!(
+            channels.read(MAIN, member(1), Some(newest - 1), 20),
+            Some(1)
+        );
+        assert_eq!(channels.read(MAIN, member(1), Some(newest), 20), Some(0));
     }
 
     #[test]

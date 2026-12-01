@@ -15,12 +15,12 @@ type ChannelSummary = record {
   // Messages from others after the caller's read position.
   unread : nat64;
   created_at : nat64;
-  // When the newest message was sent.
-  newest_at : opt nat64;
   is_member : bool;
   member_count : nat64;
   // When the channel is deleted; none for the main channel.
   expires_at : opt nat64;
+  // The newest message's number; zero for none yet.
+  newest_seq : nat64;
 };
 // One channel, whole.
 type ChannelView = record {
@@ -29,7 +29,8 @@ type ChannelView = record {
   // The newest 100, oldest first.
   messages : vec Message;
   name : text;
-  // The time of the newest message the caller has read here; zero for none.
+  // The number of the newest message the caller has read here; zero for
+  // none.
   read_up_to : nat64;
   created_at : nat64;
   // The claimed names of the members and of whoever wrote a message here.
@@ -274,6 +275,7 @@ type MemberView = record { who : principal; joined_at : nat64 };
 type Message = record {
   // Nanoseconds since the epoch.
   at : nat64;
+  seq : nat64;
   from : principal;
   "text" : text;
 };
@@ -366,8 +368,8 @@ service : () -> {
   // [`channels::LOOKING_NS`] after, a new message there does not notify them.
   // Nothing is recorded for somebody who is not in the channel.
   looking_at : (nat64) -> ();
-  // The caller has read the channel up to the message at `up_to`, or up to now
-  // where it is absent. Their notification for the channel is dismissed unless
+  // The caller has read the channel up to message `up_to`, by its number, or
+  // up to the newest where it is absent. Their notification for the channel is dismissed unless
   // a message from somebody else came in after that. Nothing is recorded for
   // somebody who is not in the channel.
   mark_read : (nat64, opt nat64) -> ();
