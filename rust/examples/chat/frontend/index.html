@@ -302,8 +302,7 @@
             type="button"
             aria-label="New channel"
             title="New channel"
-            aria-controls="create"
-            aria-expanded="false"
+            aria-haspopup="dialog"
             hidden
           >
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -311,25 +310,6 @@
             </svg>
           </button>
         </div>
-        <form id="create" class="create" hidden>
-          <label class="visually-hidden" for="channel-name">Channel name</label>
-          <div class="field-row">
-            <input
-              id="channel-name"
-              type="text"
-              placeholder="Channel name"
-              maxlength="32"
-              autocomplete="off"
-            />
-            <button id="create-btn" class="btn primary" type="submit" disabled>
-              Create
-            </button>
-          </div>
-          <p id="create-hint" class="hint">
-            Anyone can join it. It is deleted, with its messages, 24 hours after
-            you create it.
-          </p>
-        </form>
         <nav id="channel-list" class="channel-list" aria-busy="true">
           <span class="sk sk-line w-45"></span>
           <span class="sk sk-line w-60"></span>
@@ -563,21 +543,6 @@
             Leave channel
           </button>
         </div>
-        <section class="stats-panel">
-          <button
-            id="stats-toggle"
-            class="disclosure"
-            type="button"
-            aria-expanded="false"
-            aria-controls="stats"
-          >
-            Notification stats
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
-          <div id="stats" class="stats" hidden></div>
-        </section>
       </aside>
       <div id="scrim" class="scrim"></div>
     </div>
@@ -590,26 +555,6 @@
           <p id="menu-principal" class="menu-principal"></p>
         </div>
       </div>
-      <section id="notify" class="notify" hidden>
-        <div class="notify-row">
-          <div class="notify-label">
-            <p id="notify-title" class="notify-title">Notifications</p>
-            <p id="notify-hint" class="hint"></p>
-          </div>
-          <button
-            id="notify-toggle"
-            class="switch"
-            type="button"
-            role="switch"
-            aria-checked="false"
-            aria-labelledby="notify-title"
-            aria-describedby="notify-hint"
-          ></button>
-        </div>
-        <button id="same-device" class="link notify-link" type="button" hidden>
-          Only receive notifications in this app
-        </button>
-      </section>
       <form id="claim" class="claim" hidden>
         <label for="name">Your name in the chat</label>
         <div class="field-row">
@@ -631,11 +576,66 @@
       </form>
     </div>
 
-    <div id="notify-menu" class="menu rail-menu" popover></div>
+    <div id="notify-menu" class="menu rail-menu" popover>
+      <section id="notify" class="notify" hidden>
+        <div class="notify-row">
+          <div class="notify-label">
+            <p id="notify-title" class="notify-title">Notifications</p>
+            <p id="notify-hint" class="hint"></p>
+          </div>
+          <button
+            id="notify-toggle"
+            class="switch"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-labelledby="notify-title"
+            aria-describedby="notify-hint"
+          ></button>
+        </div>
+        <button id="same-device" class="link notify-link" type="button" hidden>
+          Only receive notifications in this app
+        </button>
+      </section>
+    </div>
 
     <div id="stats-menu" class="menu rail-menu stats-menu" popover>
       <p class="menu-title">Notification stats</p>
+      <div id="stats" class="stats" hidden></div>
     </div>
+
+    <dialog id="create-dialog" class="dialog" aria-labelledby="create-title">
+      <form id="create" class="create">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <h2 id="create-title" class="dialog-title">New channel</h2>
+        <p class="dialog-text">
+          Anyone can find and join it. It is deleted, with its messages, 24
+          hours after you create it.
+        </p>
+        <label class="field-label" for="channel-name">Name</label>
+        <div class="name-field">
+          <span class="hash" aria-hidden="true">#</span>
+          <input
+            id="channel-name"
+            type="text"
+            placeholder="book-club"
+            maxlength="32"
+            autocomplete="off"
+            enterkeyhint="done"
+            aria-describedby="name-count create-error"
+            autofocus
+          />
+          <span id="name-count" class="counter">0/32</span>
+        </div>
+        <p id="create-error" class="dialog-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="create-cancel" class="btn" type="button">Cancel</button>
+          <button id="create-btn" class="btn primary" type="submit" disabled>
+            Create
+          </button>
+        </div>
+      </form>
+    </dialog>
 
     <div id="install-help" class="menu install-help" popover>
       <p class="install-title">Install Notification chat</p>

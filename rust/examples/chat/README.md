@@ -69,11 +69,14 @@ by path.
   app uses the app's colours behind the system bars and on its launch screen
   (`frontend/public/splash/` holds iOS's, one per screen size), and on the
   desktop draws its header in the title bar.
-- **Layout.** A wide window shows the channels on the left and the people in
-  the open channel on the right, beside the conversation. On a phone the
-  conversation fills the screen: a horizontal swipe pushes it aside to show
-  the channels underneath, and tapping the channel's title raises the people
-  as a sheet. Messages are grouped by sender and day; the list opens at the
+- **Layout.** A wide window shows a rail (notifications, stats, and your
+  account at its foot), the channels, the conversation and the people in the
+  open channel, side by side; the rail, the channels and the conversation
+  each take a shade of their own. On a phone the conversation fills the
+  screen: a horizontal swipe pushes it aside to show the rail and the
+  channels underneath, and tapping the channel's title raises the people as
+  a sheet. The "+" beside the channels opens a dialog to name a new one, a
+  sheet on a phone. Messages are grouped by sender and day; the list opens at the
   newest, follows new ones while you are at the end and otherwise keeps your
   place behind a "New messages" pill.
 - **Notification stats** opens a panel that says what the canister is

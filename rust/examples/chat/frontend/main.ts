@@ -159,7 +159,6 @@ const peopleCountEl = element<HTMLSpanElement>("people-count");
 const peopleCloseBtn = element<HTMLButtonElement>("people-close");
 const scrimEl = element<HTMLDivElement>("scrim");
 const membersEl = element<HTMLUListElement>("members");
-const statsToggle = element<HTMLButtonElement>("stats-toggle");
 const statsEl = element<HTMLDivElement>("stats");
 const announcerEl = element<HTMLParagraphElement>("announcer");
 const offerEl = element<HTMLDivElement>("offer");
@@ -182,7 +181,10 @@ const createOpenBtn = element<HTMLButtonElement>("create-open");
 const createEl = element<HTMLFormElement>("create");
 const channelNameEl = element<HTMLInputElement>("channel-name");
 const createBtn = element<HTMLButtonElement>("create-btn");
-const createHintEl = element<HTMLParagraphElement>("create-hint");
+const createDialog = element<HTMLDialogElement>("create-dialog");
+const createErrorEl = element<HTMLParagraphElement>("create-error");
+const createCancelBtn = element<HTMLButtonElement>("create-cancel");
+const nameCountEl = element<HTMLSpanElement>("name-count");
 const joinChannelTitleEl = element<HTMLParagraphElement>("join-channel-title");
 const joinBtn = element<HTMLButtonElement>("join-btn");
 const leaveBtn = element<HTMLButtonElement>("leave");
@@ -522,29 +524,22 @@ const railNotifyBtn = element<HTMLButtonElement>("rail-notify");
 const railStatsBtn = element<HTMLButtonElement>("rail-stats");
 const notifyMenu = element<HTMLDivElement>("notify-menu");
 const statsMenu = element<HTMLDivElement>("stats-menu");
-const statsPanel = statsToggle.parentElement!;
 
 /**
- * A narrow window keeps Install and the account in the chat's header. A wide
- * one keeps Install and your avatar at the foot of the rail. Sign out is in
+ * Your avatar sits at the foot of the rail at every width; on a phone the
+ * rail is revealed with the channels. Install sits with it in a wide window,
+ * and in the chat's header on a phone, where it stays in view. Sign out is in
  * the account menu. Signed out, Sign in sits in the invitation that takes
  * the composer's place.
  */
 const placeAccount = () => {
   const signedIn = client.isAuthenticated();
-  // Signed out, an invitation with Sign in takes the composer's place.
   chatEl.classList.toggle("signed-out", !signedIn);
-  if (!wide.matches) {
-    moveInto(accountControls, installBtn, accountBtn);
-    moveInto(signedIn ? menuEl : joinEl, authBtn);
-    if (notifyEl.nextElementSibling !== claimEl) claimEl.before(notifyEl);
-    moveInto(statsPanel, statsEl);
-    return;
-  }
-  moveInto(railActions, installBtn, accountBtn);
+  if (!wide.matches) moveInto(accountControls, installBtn);
+  else if (installBtn.parentElement !== railActions)
+    railActions.prepend(installBtn);
+  moveInto(railActions, accountBtn);
   moveInto(signedIn ? menuEl : joinEl, authBtn);
-  moveInto(notifyMenu, notifyEl);
-  moveInto(statsMenu, statsEl);
 };
 
 const render = () => {
@@ -593,14 +588,8 @@ const render = () => {
   leaveBtn.disabled = busy || changing;
   leaveBtn.textContent = `Leave #${channel}`;
   createOpenBtn.hidden = !signedIn;
-  if (!signedIn) createEl.hidden = true;
-  const isFull = (channelList?.length ?? 0) >= MAX_CHANNELS;
-  createBtn.disabled =
-    busy || changing || isFull || channelNameEl.value.trim() === "";
-  createBtn.textContent = changing ? "Creating…" : "Create";
-  createHintEl.textContent = isFull
-    ? `There are ${MAX_CHANNELS} channels, the most there can be. The oldest goes when it turns 24 hours old.`
-    : "Anyone can join it. It is deleted, with its messages, 24 hours after you create it.";
+  if (!signedIn && createDialog.open) createDialog.close();
+  renderCreate();
   sendBtn.disabled = textEl.disabled || sending() || textEl.value.trim() === "";
   sendBtn.setAttribute("aria-label", sending() ? "Sending…" : "Send");
   const length = textEl.value.length;
@@ -1241,6 +1230,7 @@ const isMemberOf = (shown: ChannelView): boolean => {
 const renderChannels = (channels: ChannelSummary[]) => {
   channelList = channels;
   drawChannels();
+  renderCreate();
   renderUnread();
 };
 
@@ -1763,27 +1753,84 @@ const changeChannels = (failure: string, run: () => Promise<void>) => {
   })();
 };
 
+// ===== The new channel dialog =====
+
+/** The longest channel name the canister keeps, in characters. */
+const MAX_NAME = 32;
+
+/** What the canister refused the last name with, until it is edited. */
+let createRefusal = "";
+let creating = false;
+
+/**
+ * Why the name in the field cannot be created, as far as the page knows: the
+ * channel limit, or a channel of that name, compared as the canister compares.
+ */
+const createProblem = (): string => {
+  if ((channelList?.length ?? 0) >= MAX_CHANNELS) {
+    return `There are ${MAX_CHANNELS} channels, the most there can be. The oldest is deleted when it turns 24 hours old.`;
+  }
+  const name = channelNameEl.value.trim().toLowerCase();
+  const taken = channelList?.find(
+    (channel) => channel.name.toLowerCase() === name,
+  );
+  if (taken !== undefined) return `#${taken.name} already exists.`;
+  return createRefusal;
+};
+
+const renderCreate = () => {
+  const problem = createProblem();
+  createErrorEl.textContent = problem;
+  createErrorEl.hidden = problem === "";
+  nameCountEl.textContent = `${channelNameEl.value.length}/${MAX_NAME}`;
+  nameCountEl.classList.toggle("full", channelNameEl.value.length >= MAX_NAME);
+  createBtn.disabled =
+    creating || problem !== "" || channelNameEl.value.trim() === "";
+  createBtn.textContent = creating ? "Creating…" : "Create";
+};
+
 createOpenBtn.addEventListener("click", () => {
-  createEl.hidden = !createEl.hidden;
-  createOpenBtn.setAttribute("aria-expanded", String(!createEl.hidden));
-  if (!createEl.hidden) channelNameEl.focus();
+  channelNameEl.value = "";
+  createRefusal = "";
+  renderCreate();
+  createDialog.showModal();
 });
+
+createCancelBtn.addEventListener("click", () => createDialog.close());
+
+// The backdrop is the dialog itself, outside its form.
+createDialog.addEventListener("click", (event) => {
+  if (event.target === createDialog) createDialog.close();
+});
+
+createDialog.addEventListener("close", () => createOpenBtn.focus());
 
 createEl.addEventListener("submit", (event) => {
   event.preventDefault();
   const name = channelNameEl.value.trim();
   if (name === "" || createBtn.disabled) return;
-  changeChannels("Not created", async () => {
-    const id = await (await write()).create_channel(name);
-    channelNameEl.value = "";
-    createEl.hidden = true;
-    createOpenBtn.setAttribute("aria-expanded", "false");
-    openChannel(id);
-    closeChannels(false);
-  });
+  creating = true;
+  renderCreate();
+  void (async () => {
+    try {
+      const id = await (await write()).create_channel(name);
+      createDialog.close();
+      openChannel(id);
+      closeChannels(false);
+    } catch (error) {
+      createRefusal = describe(error);
+    } finally {
+      creating = false;
+      renderCreate();
+      await refresh();
+    }
+  })();
 });
 
-channelNameEl.addEventListener("input", render);
+channelNameEl.addEventListener("input", () => {
+  createRefusal = "";
+  renderCreate();
+});
 
 joinBtn.addEventListener("click", () => {
   const channel = current;
@@ -1803,7 +1850,6 @@ leaveBtn.addEventListener("click", () => {
 /** Shows or hides the stats, loading them when they show. */
 const showStats = (shown: boolean) => {
   statsEl.hidden = !shown;
-  statsToggle.setAttribute("aria-expanded", String(shown));
   if (shown && statsEl.childElementCount === 0) {
     statsEl.replaceChildren(
       ...["w-70", "w-55", "w-60"].map((width) => {
@@ -1815,8 +1861,6 @@ const showStats = (shown: boolean) => {
   }
   if (shown) void refresh();
 };
-
-statsToggle.addEventListener("click", () => showStats(statsEl.hidden));
 
 // ===== Notifications on this device =====
 
@@ -2289,6 +2333,10 @@ const fitToViewport = () => {
     window.innerHeight - viewport.height > 1;
   appEl.style.height = covered ? `${viewport.height}px` : "";
   appEl.style.transform = covered ? `translateY(${viewport.offsetTop}px)` : "";
+  // The new channel sheet rises above the keyboard too.
+  createDialog.style.marginBottom = covered
+    ? `${window.innerHeight - viewport.height - viewport.offsetTop}px`
+    : "";
 };
 window.visualViewport?.addEventListener("resize", fitToViewport);
 window.visualViewport?.addEventListener("scroll", fitToViewport);
@@ -2309,10 +2357,28 @@ const channelsOpen = (): boolean =>
 /** How far the chat moves aside: the channels panel's width. */
 const revealWidth = (): number => channelsEl.getBoundingClientRect().width;
 
+const railEl = railActions.parentElement!;
+
+/**
+ * The colour of the system bar while the channels are shown on a phone: the
+ * channels', which take most of its width. Ahead of the page's own
+ * `theme-color` tags, so it wins while it is in the head.
+ */
+const shownTheme = document.createElement("meta");
+shownTheme.name = "theme-color";
+
 const setChannelsOpen = (open: boolean) => {
   appEl.classList.toggle("showing-channels", open);
   channelsOpenBtn.setAttribute("aria-expanded", String(open));
-  channelsEl.inert = !open && !wide.matches;
+  const isHidden = !open && !wide.matches;
+  channelsEl.inert = isHidden;
+  railEl.inert = isHidden;
+  if (open && !wide.matches) {
+    shownTheme.content = getComputedStyle(channelsEl).backgroundColor;
+    document.head.prepend(shownTheme);
+  } else {
+    shownTheme.remove();
+  }
 };
 
 const openChannels = () => {
@@ -2448,7 +2514,8 @@ peopleOpenBtn.addEventListener("click", openPeople);
 peopleCloseBtn.addEventListener("click", () => closePeople(true));
 scrimEl.addEventListener("click", () => closePeople(true));
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  // An open dialog closes itself, and only itself.
+  if (event.key !== "Escape" || createDialog.open) return;
   closePeople(true);
   closeChannels(true);
 });
@@ -2458,23 +2525,30 @@ wide.addEventListener("change", () => closePeople(false));
 wide.addEventListener("change", placeAccount);
 
 /**
- * Beside the account button: under it and right-aligned in the chat's header,
- * or to its right and bottom-aligned at the foot of the rail.
+ * The left edge of a menu opening beside a rail button: to its right, or as
+ * far right as a narrow window lets a menu of the stylesheet's width fit. A
+ * popover about to open has no width to measure yet.
  */
+const besideRail = (anchor: DOMRect, width: number): number => {
+  const viewport = document.documentElement.clientWidth;
+  return Math.max(
+    8,
+    Math.min(anchor.right + 8, viewport - Math.min(width, viewport - 16) - 8),
+  );
+};
+
+/** The widths `.menu` and `.stats-menu` give a menu, at most. */
+const MENU_WIDTH = 320;
+const STATS_MENU_WIDTH = 420;
+
+/** Beside the account button, to its right and bottom-aligned with it. */
 const placeMenu = () => {
   const anchor = accountBtn.getBoundingClientRect();
   const viewport = document.documentElement;
-  if (wide.matches) {
-    menuEl.style.top = "auto";
-    menuEl.style.right = "auto";
-    menuEl.style.left = `${anchor.right + 8}px`;
-    menuEl.style.bottom = `${viewport.clientHeight - anchor.bottom}px`;
-  } else {
-    menuEl.style.top = `${anchor.bottom + 8}px`;
-    menuEl.style.right = `${Math.max(8, viewport.clientWidth - anchor.right)}px`;
-    menuEl.style.left = "auto";
-    menuEl.style.bottom = "auto";
-  }
+  menuEl.style.top = "auto";
+  menuEl.style.right = "auto";
+  menuEl.style.left = `${besideRail(anchor, MENU_WIDTH)}px`;
+  menuEl.style.bottom = `${viewport.clientHeight - anchor.bottom}px`;
 };
 
 menuEl.addEventListener("beforetoggle", (event) => {
@@ -2496,12 +2570,13 @@ window.addEventListener("resize", () => {
 const railPopover = (
   menu: HTMLElement,
   button: HTMLButtonElement,
+  width: number,
   onToggle: (open: boolean) => void,
 ) => {
   menu.addEventListener("beforetoggle", (event) => {
     if ((event as ToggleEvent).newState !== "open") return;
     const anchor = button.getBoundingClientRect();
-    menu.style.left = `${anchor.right + 8}px`;
+    menu.style.left = `${besideRail(anchor, width)}px`;
     menu.style.top = `${anchor.top}px`;
   });
   menu.addEventListener("toggle", (event) => {
@@ -2510,10 +2585,10 @@ const railPopover = (
     onToggle(open);
   });
 };
-railPopover(notifyMenu, railNotifyBtn, (open) => {
+railPopover(notifyMenu, railNotifyBtn, MENU_WIDTH, (open) => {
   if (open) void refreshDevice();
 });
-railPopover(statsMenu, railStatsBtn, showStats);
+railPopover(statsMenu, railStatsBtn, STATS_MENU_WIDTH, showStats);
 
 client.subscribe(render);
 

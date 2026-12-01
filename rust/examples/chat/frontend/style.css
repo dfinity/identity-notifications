@@ -34,6 +34,8 @@
 
   --bg: #fff;
   --surface: #f6f7f9;
+  /* The rail: a step further from the chat than the panels beside it. */
+  --rail-bg: #eceef2;
   --raised: #fff;
   /* A field with focus: lifted a little, not outlined. */
   --raised-focus: #fff;
@@ -69,6 +71,9 @@
   --aside-room: 96px;
   /* The 46px avatar button with a gutter on each side. */
   --rail-w: calc(46px + 2 * var(--gutter));
+  /* The height of what sits at the foot of each column: the composer's field,
+     the account in the rail, the people panel's button. */
+  --foot-h: 46px;
 }
 
 @media (hover: none) {
@@ -86,6 +91,7 @@
 
     --bg: #0f1115;
     --surface: #14171c;
+    --rail-bg: #1b1e24;
     --raised: #1a1d23;
     --raised-focus: #22262d;
     --border-focus: #3a404b;
@@ -288,12 +294,114 @@ button:disabled {
   background: var(--bg);
 }
 
-/* A wide window has a rail down the left with your account at its foot, the
-   channels, the chat, and the people at the right. The rail, the channels
-   and the people share one colour and the chat has its own: the colours
-   divide them, not lines. */
+/* The rail holds the app's own controls and your account at its foot; the
+   channels sit beside it, then the chat, and in a wide window the people at
+   the right. Each takes a shade a step further from the chat's the further
+   it is from it: the colours divide them, not lines. */
 .rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: calc(env(safe-area-inset-top) + var(--space-3))
+    max(var(--gutter), env(safe-area-inset-bottom));
+  background: var(--rail-bg);
+}
+
+.rail-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 56px;
+  padding: 7px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.rail-btn .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.rail-btn:hover,
+.rail-btn.open {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* A struck-through bell while notifications are not on for this device. */
+.rail-btn .bell-off,
+.rail-btn.off .bell-on {
   display: none;
+}
+
+.rail-btn.off .bell-off {
+  display: block;
+}
+
+.rail-menu .notify {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.stats-menu {
+  width: min(420px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+}
+
+.stats-menu .stats {
+  padding: var(--space-2) 0 0;
+}
+
+.menu-title {
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.rail-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: auto;
+}
+
+.rail .install {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+
+.rail .install-label,
+.rail .account-btn .me,
+.rail .account-btn .chevron {
+  display: none;
+}
+
+/* As tall as the composer's field and a gutter from the bottom, as the field
+   is, so the foot of every column lines up. */
+.rail .account-btn {
+  display: grid;
+  place-items: center;
+  width: var(--foot-h);
+  height: var(--foot-h);
+  padding: 0;
+}
+
+.rail .avatar {
+  --avatar-size: 40px;
+  font-size: 14px;
 }
 
 @media (min-width: 60rem) {
@@ -311,113 +419,6 @@ button:disabled {
 
   .rail {
     grid-area: rail;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-3);
-    padding-block: var(--space-3);
-  }
-
-  .rail-btn {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 5px;
-    width: 56px;
-    padding: 7px 0 6px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--muted);
-    border: 0;
-    border-radius: var(--radius-md);
-    background: transparent;
-    transition:
-      background-color 120ms,
-      color 120ms;
-  }
-
-  .rail-btn .icon {
-    width: 20px;
-    height: 20px;
-  }
-
-  .rail-btn:hover,
-  .rail-btn.open {
-    background: var(--hover);
-    color: var(--text);
-  }
-
-  /* A struck-through bell while notifications are not on for this device. */
-  .rail-btn .bell-off,
-  .rail-btn.off .bell-on {
-    display: none;
-  }
-
-  .rail-btn.off .bell-off {
-    display: block;
-  }
-
-  /* The stats open from the rail, so the people panel only lists people. */
-  .app .stats-panel {
-    display: none;
-  }
-
-  .rail-menu .notify {
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .stats-menu {
-    width: min(420px, calc(100vw - 16px));
-    max-height: calc(100dvh - 16px);
-    overflow-y: auto;
-  }
-
-  .stats-menu .stats {
-    padding: var(--space-2) 0 0;
-  }
-
-  .menu-title {
-    font-size: var(--text-sm);
-    font-weight: 650;
-  }
-
-  .rail-actions {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-3);
-    margin-top: auto;
-  }
-
-  .rail .install {
-    width: 40px;
-    height: 40px;
-    padding: 0;
-  }
-
-  .rail .install-label,
-  .rail .account-btn .me,
-  .rail .account-btn .chevron {
-    display: none;
-  }
-
-  /* 46px with its padding and border, as tall as the composer's field. The
-     avatar sits a gutter from the bottom and from the rail's sides, as the
-     field does, so the two line up. */
-  .rail .account-btn {
-    padding: 2px;
-  }
-
-  .rail {
-    padding-bottom: var(--gutter);
-  }
-
-  .rail .avatar {
-    --avatar-size: 40px;
-    font-size: 14px;
   }
 
   .chat {
@@ -1293,15 +1294,6 @@ time {
   font-weight: 650;
 }
 
-.create {
-  flex-shrink: 0;
-  padding: 0 var(--space-3) var(--space-3);
-}
-
-.create .field-row input {
-  background: var(--raised);
-}
-
 .channel-list {
   flex: 1;
   min-height: 0;
@@ -1544,9 +1536,11 @@ time {
   user-select: all;
 }
 
+/* A gutter from the bottom, as the composer is, so the two line up. */
 .sidebar-foot {
   flex-shrink: 0;
-  padding: var(--space-2) var(--space-3) var(--space-3);
+  padding: var(--space-2) var(--space-3)
+    max(var(--gutter), env(safe-area-inset-bottom));
 }
 
 .sidebar-foot:has(.leave[hidden]) {
@@ -1555,49 +1549,8 @@ time {
 
 .leave {
   width: 100%;
+  height: var(--foot-h);
   color: var(--danger);
-}
-
-.stats-panel {
-  flex-shrink: 0;
-
-  max-height: 60%;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: var(--space-2);
-  padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
-}
-
-.disclosure {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: var(--space-2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  text-align: left;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  transition: background-color 120ms;
-}
-
-.disclosure:hover {
-  background: var(--hover);
-}
-
-.disclosure .icon {
-  width: 16px;
-  height: 16px;
-  color: var(--subtle);
-  transform: rotate(180deg);
-  transition: transform 160ms;
-}
-
-.disclosure[aria-expanded="true"] .icon {
-  transform: none;
 }
 
 .stats {
@@ -1703,17 +1656,32 @@ time {
 
   /* The channels lie under the chat, which moves aside to show them, all of
      it at once, as a page pushed along rather than a drawer laid over it. */
+  :root {
+    /* How far the chat moves aside: the rail and the channels, leaving a
+       strip of the chat in view to close them with. */
+    --reveal-w: min(calc(100vw - 64px), 400px);
+  }
+
+  .rail,
   .channels {
     position: fixed;
     top: 0;
     bottom: 0;
+  }
+
+  .rail {
     left: 0;
-    width: min(84vw, 320px);
+    width: var(--rail-w);
+  }
+
+  .channels {
+    left: var(--rail-w);
+    width: calc(var(--reveal-w) - var(--rail-w));
     padding-top: env(safe-area-inset-top);
   }
 
   .showing-channels {
-    --reveal: min(84vw, 320px);
+    --reveal: var(--reveal-w);
   }
 
   .chat {
@@ -1727,12 +1695,10 @@ time {
     touch-action: pan-y;
   }
 
-  /* The shadow alone is lost on a dark background, so a hairline joins it. */
+  /* Lifted over the panels it moved off, by a shadow to its left alone. */
   .showing-channels .chat,
   .dragging .chat {
-    box-shadow:
-      var(--shadow-lg),
-      -1px 0 0 var(--border);
+    box-shadow: -10px 0 28px -6px rgb(0 0 0 / 0.28);
   }
 
   .dragging .chat {
@@ -1769,6 +1735,123 @@ time {
   .drawer-open .scrim {
     opacity: 1;
     pointer-events: auto;
+  }
+}
+
+/* ===== The new channel dialog: centred, or a sheet from the bottom on a
+   phone, as the people are ===== */
+
+.dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.dialog::backdrop {
+  background: rgb(8 10 14 / 0.45);
+}
+
+.create {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5);
+}
+
+.dialog-title {
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+.dialog-text {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.field-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.name-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition:
+    background-color 120ms,
+    border-color 120ms,
+    box-shadow 120ms;
+}
+
+.name-field:focus-within {
+  background: var(--raised-focus);
+  border-color: var(--border-focus);
+  box-shadow: var(--shadow-sm);
+}
+
+.name-field .hash {
+  font-weight: 600;
+  color: var(--subtle);
+}
+
+.name-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 0;
+  /* 16px or more, so iOS does not zoom in on focus. */
+  font-size: max(16px, 1rem);
+  background: transparent;
+  border: 0;
+  outline: 0;
+}
+
+.dialog-error {
+  font-size: var(--text-sm);
+  color: var(--danger);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.dialog .sheet-handle {
+  display: none;
+}
+
+@media (max-width: 59.99rem) {
+  .dialog {
+    width: 100%;
+    max-width: none;
+    margin: auto 0 0;
+    border-bottom: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+
+  .create {
+    padding-top: var(--space-2);
+    padding-bottom: max(var(--space-5), env(safe-area-inset-bottom));
+  }
+
+  .dialog .sheet-handle {
+    display: block;
+    margin-bottom: var(--space-2);
+  }
+
+  .dialog-actions .btn {
+    flex: 1;
+    height: var(--foot-h);
   }
 }
 
