@@ -501,25 +501,31 @@ module {
     switch (content.metadata) { case (?m) sizeOfMap(m); case null 0 }
   ) + 64;
 
+  /// What every metadata value and every map entry costs on top of what it
+  /// holds, so metadata of many empty values counts for what storing it takes.
+  let METADATA_OVERHEAD_BYTES : Nat = 8;
+
   /// The bytes a map's names and values hold, all the way down.
   func sizeOfMap(entries : [(Text, Types.Value)]) : Nat {
     var total = 0;
-    for ((name, value) in entries.values()) total += bytesOf(name) + sizeOfValue(value);
+    for ((name, value) in entries.values()) total += METADATA_OVERHEAD_BYTES + bytesOf(name) + sizeOfValue(value);
     total
   };
 
-  func sizeOfValue(value : Types.Value) : Nat = switch value {
-    case (#Blob(bytes)) bytes.size();
-    case (#Text(text)) bytesOf(text);
-    case (#Nat(nat)) natBytes(nat);
-    case (#Int(int)) intBytes(int);
-    case (#Array(values)) {
-      var total = 0;
-      for (item in values.values()) total += sizeOfValue(item);
-      total
-    };
-    case (#Map(entries)) sizeOfMap(entries)
-  };
+  func sizeOfValue(value : Types.Value) : Nat = METADATA_OVERHEAD_BYTES + (
+    switch value {
+      case (#Blob(bytes)) bytes.size();
+      case (#Text(text)) bytesOf(text);
+      case (#Nat(nat)) natBytes(nat);
+      case (#Int(int)) intBytes(int);
+      case (#Array(values)) {
+        var total = 0;
+        for (item in values.values()) total += sizeOfValue(item);
+        total
+      };
+      case (#Map(entries)) sizeOfMap(entries)
+    }
+  );
 
   /// The bytes of a `Nat` in little-endian, at least one, as Rust counts it.
   /// The bound squares until it passes the value, and a binary search between

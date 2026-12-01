@@ -1072,25 +1072,30 @@ fn size_of_content(content: &Content) -> u64 {
         + 64) as u64
 }
 
+/// What every metadata value and every map entry costs on top of what it
+/// holds, so metadata of many empty values counts for what storing it takes.
+const METADATA_OVERHEAD_BYTES: usize = 8;
+
 /// The bytes a map's names and values hold, all the way down.
 fn size_of_map(entries: &[(String, Value)]) -> usize {
     entries
         .iter()
-        .map(|(name, value)| name.len() + size_of_value(value))
+        .map(|(name, value)| METADATA_OVERHEAD_BYTES + name.len() + size_of_value(value))
         .sum()
 }
 
 fn size_of_value(value: &Value) -> usize {
     use Value::*;
 
-    match value {
-        Blob(bytes) => bytes.len(),
-        Text(text) => text.len(),
-        Nat(nat) => nat.0.to_bytes_le().len(),
-        Int(int) => int.0.to_signed_bytes_le().len(),
-        Array(values) => values.iter().map(size_of_value).sum(),
-        Map(entries) => size_of_map(entries),
-    }
+    METADATA_OVERHEAD_BYTES
+        + match value {
+            Blob(bytes) => bytes.len(),
+            Text(text) => text.len(),
+            Nat(nat) => nat.0.to_bytes_le().len(),
+            Int(int) => int.0.to_signed_bytes_le().len(),
+            Array(values) => values.iter().map(size_of_value).sum(),
+            Map(entries) => size_of_map(entries),
+        }
 }
 
 /// Whether every value in a map nests no deeper than `levels`. Stops at the
@@ -1660,7 +1665,7 @@ mod tests {
         // Room for the notification on its own, and not for its metadata too.
         let tiny = 100;
 
-        // Sixty-four bytes, most of them nested two levels down.
+        // A hundred and four bytes, most of them nested two levels down.
         let heavy = Notification {
             metadata: Some(vec![(
                 "m".into(),
@@ -1685,14 +1690,53 @@ mod tests {
     #[test]
     fn metadata_costs_every_name_and_value_it_holds() {
         // from + alice, avatar + three bytes, unread + one byte, offset + one
-        // byte, thread + id + 7.
-        assert_eq!(size_of_map(&every_kind_of_value()), 9 + 9 + 7 + 7 + 9);
+        // byte, thread + id + 7, and eight bytes for each of the six map
+        // entries and seven values.
+        assert_eq!(
+            size_of_map(&every_kind_of_value()),
+            9 + 9 + 7 + 7 + 9 + 8 * (6 + 7)
+        );
+    }
+
+    #[test]
+    fn metadata_of_many_empty_values_counts_what_storing_them_takes() {
+        let mut store = store();
+        let room = 1_000;
+        let wide = |key: &str, value: Value| Notification {
+            metadata: Some(vec![("m".into(), value)]),
+            ..note("x", Some(key), None)
+        };
+
+        assert!(store
+            .add(
+                alice(),
+                wide("array", Value::Array(vec![Value::Text(String::new()); 200])),
+                HOUR,
+                room,
+                0,
+            )
+            .is_none());
+        assert!(store
+            .add(
+                alice(),
+                wide(
+                    "map",
+                    Value::Map(vec![(String::new(), Value::Blob(Vec::new())); 100])
+                ),
+                HOUR,
+                room,
+                0,
+            )
+            .is_none());
+        assert!(store
+            .add(alice(), note("x", Some("x"), None), HOUR, room, 0)
+            .is_some());
     }
 
     #[test]
     fn a_number_costs_its_little_endian_or_twos_complement_bytes() {
-        let nat = |value: candid::Nat| size_of_value(&Value::Nat(value));
-        let int = |value: candid::Int| size_of_value(&Value::Int(value));
+        let nat = |value: candid::Nat| size_of_value(&Value::Nat(value)) - METADATA_OVERHEAD_BYTES;
+        let int = |value: candid::Int| size_of_value(&Value::Int(value)) - METADATA_OVERHEAD_BYTES;
         let large = candid::Nat(candid::Nat::from(1_u8).0 << (8 * 4_096_usize));
         let half = candid::Int::from(large.clone()) / candid::Int::from(2);
         let one = || candid::Int::from(1);

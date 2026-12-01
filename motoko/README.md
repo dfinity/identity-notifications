@@ -46,7 +46,8 @@ it.
 notification's content and never shown by Internet Identity: whatever the
 worker needs to render the notification its own way, such as an identifier to
 look up an image by. It is an ICRC-3 map from text to `Types.Value` (blob, text, nat,
-int, array or map). Everything in it counts toward the capacity ceiling.
+int, array or map). Everything in it counts toward the capacity ceiling, each
+value and each map entry 8 bytes on top of what it holds.
 
 Two more calls complete the surface:
 

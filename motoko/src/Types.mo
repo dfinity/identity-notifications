@@ -34,7 +34,8 @@ module {
     /// Data for the app's own service worker, delivered with the content to the
     /// recipient's devices and never shown by Internet Identity: whatever the
     /// worker needs to render the notification its own way. An ICRC-3 map from
-    /// text to `Value`; everything in it counts toward the capacity ceiling.
+    /// text to `Value`; everything in it counts toward the capacity ceiling, each
+    /// value and each map entry 8 bytes on top of what it holds.
     metadata : ?[(Text, Value)]
   };
 

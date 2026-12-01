@@ -1,3 +1,4 @@
+import Array "mo:core/Array";
 import List "mo:core/List";
 import Map "mo:core/Map";
 import Nat64 "mo:core/Nat64";
@@ -68,12 +69,26 @@ do {
 };
 
 // Metadata costs every name and value it holds: from + alice, avatar + three
-// bytes, unread + one byte, offset + one byte, thread + id + 7.
+// bytes, unread + one byte, offset + one byte, thread + id + 7, and eight bytes
+// for each of the six map entries and seven values.
 do {
   let o = Outbox.empty();
   ignore o.add(alice, { note("x", ?"k", null) with metadata = ?everyKindOfValue }, 0, HOUR, 1_000_000, 0);
 
-  assert o.bytes == 1 + 1 + 64 + 9 + 9 + 7 + 7 + 9
+  assert o.bytes == 1 + 1 + 64 + 9 + 9 + 7 + 7 + 9 + 8 * (6 + 7)
+};
+
+// Metadata of many empty values counts for what storing them takes.
+do {
+  let o = Outbox.empty();
+  let room = 1_000;
+  func wide(key : Text, value : Types.Value) : Types.Notification = {
+    note("x", ?key, null) with metadata = ?[("m", value)]
+  };
+
+  assert o.add(alice, wide("array", #Array(Array.tabulate<Types.Value>(200, func(_) = #Text ""))), 0, HOUR, room, 0) == null;
+  assert o.add(alice, wide("map", #Map(Array.tabulate<(Text, Types.Value)>(100, func(_) = ("", #Blob "")))), 0, HOUR, room, 0) == null;
+  assert o.add(alice, note("x", ?"x", null), 0, HOUR, room, 0) != null
 };
 
 // Metadata counts toward the ceiling like the title and body do.
@@ -81,7 +96,7 @@ do {
   let o = Outbox.empty();
   // Room for the notification on its own, and not for its metadata too.
   let tiny = 100;
-  // Sixty-four bytes, most of them nested two levels down.
+  // A hundred and four bytes, most of them nested two levels down.
   let heavy = {
     note("x", ?"x", null) with metadata = ?[("m", #Array([#Map([("n", #Text "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm")])]))]
   };
