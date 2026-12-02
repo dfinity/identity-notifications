@@ -354,6 +354,109 @@ fn a_resend_does_not_move_a_notification_before_the_misconfiguration_wait() {
     assert_eq!(world.flush(HOUR + 1).sent, 0, "still held");
 }
 
+/// Takes the batch out, as a flush does before its call.
+fn take_batch(world: &mut World, now: u64) -> Vec<Entry> {
+    world.store.promote(now);
+    world.store.take(10)
+}
+
+fn answered(batch: &[Entry], reason: ii::NotAcceptedReason) -> Outcome {
+    Outcome::Answered(
+        batch
+            .iter()
+            .map(|entry| ii::NotAccepted {
+                id: entry.id,
+                recipient: entry.recipient,
+                reason,
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_resend_while_its_batch_is_out_waits_for_the_retry_ii_asked_for() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    let batch = take_batch(&mut world, HOUR);
+
+    let mut resent = message("m", None);
+    resent.body = Some("newer".into());
+    world.send(user(0), resent, HOUR + 1);
+    let retry_after = HOUR + MINUTE;
+    let outcome = answered(&batch, ii::NotAcceptedReason::Deferred { retry_after });
+    flush::apply(&mut world.store, batch, outcome, HOUR + 2);
+
+    assert_eq!(world.store.backlog(), 1, "the replacement stands");
+    assert_eq!(world.store.next_due(), Some(retry_after));
+    assert_eq!(world.flush(HOUR + 3).sent, 0, "held");
+    let id = identity_notifications::internal::ids::keyed(user(0), "m");
+    assert_eq!(
+        world
+            .store
+            .content_of(id, HOUR + 3)
+            .and_then(|content| content.body),
+        Some("newer".to_string()),
+        "with its own content"
+    );
+    assert_eq!(world.flush(retry_after).accepted, 1);
+}
+
+#[test]
+fn a_resend_while_its_batch_is_out_waits_out_the_misconfiguration() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    let batch = take_batch(&mut world, HOUR);
+
+    world.send(user(0), message("m", None), HOUR + 1);
+    flush::apply(&mut world.store, batch, Outcome::NotAuthorized, HOUR + 2);
+
+    assert_eq!(
+        world.store.next_due(),
+        Some(HOUR + 2 + flush::MISCONFIGURED_RETRY_NS)
+    );
+    assert_eq!(world.flush(HOUR + 3).sent, 0, "held");
+}
+
+#[test]
+fn a_refusal_of_a_batch_a_resend_replaced_still_pauses_the_recipient() {
+    let mut world = World::new(10);
+    world.no_channel(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    let batch = take_batch(&mut world, HOUR);
+
+    world.send(user(0), message("m", None), HOUR + 1);
+    let outcome = answered(&batch, ii::NotAcceptedReason::NoChannel);
+    flush::apply(&mut world.store, batch, outcome, HOUR + 2);
+
+    assert!(world.store.is_paused(user(0), HOUR + 2));
+    assert_eq!(world.store.backlog(), 1, "the replacement is not dropped");
+    assert_eq!(world.dropped(), 0);
+}
+
+#[test]
+fn a_short_lived_resend_does_not_lose_iis_retry_time_for_a_later_one() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let lasting = |minutes: u64| Notification {
+        expires_in: Some(Duration::from_secs(minutes * 60)),
+        ..message("m", None)
+    };
+    world.send(user(0), lasting(60), HOUR);
+    let batch = take_batch(&mut world, HOUR);
+    let retry_after = HOUR + 20 * MINUTE;
+    let outcome = answered(&batch, ii::NotAcceptedReason::Deferred { retry_after });
+    flush::apply(&mut world.store, batch, outcome, HOUR);
+
+    world.send(user(0), lasting(10), HOUR + 1);
+    world.send(user(0), lasting(60), HOUR + 2);
+
+    assert_eq!(world.store.next_due(), Some(retry_after));
+    assert_eq!(world.flush(retry_after - 1).sent, 0, "held");
+    assert_eq!(world.flush(retry_after).accepted, 1);
+}
+
 #[test]
 fn a_resend_still_shortens_a_retry_after_a_failed_call() {
     let mut world = World::new(10);

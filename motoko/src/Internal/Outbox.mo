@@ -65,10 +65,11 @@ module {
     queuedHour : Time.Time;
     /// The funnel its app named, or none.
     funnel : ?Text;
-    /// Parked until a time Internet Identity's answer set: a retry it asked
-    /// for, or the wait after it refused the application's configuration. A
-    /// resend does not move it earlier.
-    var isHeldByII : Bool
+    /// The time Internet Identity's answer said to wait for, zero for none: a
+    /// retry it asked for, or the wait after it refused the application's
+    /// configuration. Neither a resend nor its expiry moves the notification
+    /// before it.
+    var iiHoldUntil : Time.Time
   };
 
   /// The app's own text, held until a channel pulls it or it expires. Whether
@@ -225,7 +226,7 @@ module {
       hasEarlierDelivery;
       queuedHour = now - (now % HOUR);
       funnel = notification.funnel;
-      var isHeldByII = false
+      var iiHoldUntil = 0
     };
     self.entries.add(Nat64.compare, id, entry);
     place(self, entry, #waiting, now);
@@ -259,7 +260,6 @@ module {
     };
     if (entry.retried) return ?giveUp(self, entry);
     entry.retried := true;
-    entry.isHeldByII := false;
     place(self, entry, #parked, retryAt(now, entry.expiresAt));
     null
   };
@@ -267,10 +267,11 @@ module {
   /// Internet Identity cannot reach the recipient: they are paused, and this
   /// notification is given up on, and what that comes to is the caller's to
   /// count. One the app dismissed is retired, and its cancellation is no
-  /// drop.
+  /// drop. The refusal is about the recipient, so they are paused even where
+  /// a resend has since replaced the notification, which then stands.
   public func refuse(self : State, entry : Entry, now : Time.Time) : ?Metrics.Event {
-    if (not isOutWithBatch(self, entry.id)) return null;
     self.pauses.refuse(entry.recipient, now);
+    if (not isOutWithBatch(self, entry.id)) return null;
     if (entry.dismissed) {
       retire(self, entry);
       return null
@@ -302,20 +303,36 @@ module {
   /// Internet Identity asked for this one later, or the application's
   /// configuration refused its batch. Not a refusal of the notification, so it
   /// does not spend the second attempt, and it waits until the retry time,
-  /// which a resend does not move earlier. A
-  /// retry at or past its expiry could not be made, so it is given up on now,
-  /// and what that comes to is the caller's to count. One the app dismissed is
-  /// not tried again: Internet Identity does not have it, so it is retired.
+  /// which a resend does not move earlier. A retry at or past its expiry could
+  /// not be made, so it is given up on now, and what that comes to is the
+  /// caller's to count. One the app dismissed is not tried again: Internet
+  /// Identity does not have it, so it is retired. Where a resend has replaced
+  /// it meanwhile, the replacement waits until the retry time instead, with its
+  /// own content.
   public func defer(self : State, entry : Entry, retryAfter : Time.Time) : ?Metrics.Event {
-    if (not isOutWithBatch(self, entry.id)) return null;
+    if (not isOutWithBatch(self, entry.id)) {
+      holdReplacement(self, entry.id, retryAfter);
+      return null
+    };
     if (entry.dismissed) {
       retire(self, entry);
       return null
     };
     if (retryAfter >= entry.expiresAt) return ?giveUp(self, entry);
-    entry.isHeldByII := true;
+    entry.iiHoldUntil := retryAfter;
     place(self, entry, #parked, retryAfter);
     null
+  };
+
+  /// Holds the notification a resend queued under `id` until `until`, which
+  /// Internet Identity's answer to the one it replaced set, no earlier than it
+  /// already was and no later than its expiry. Its content and window stay its
+  /// own.
+  func holdReplacement(self : State, id : Nat64, until : Time.Time) {
+    let ?live = self.entries.get(Nat64.compare, id) else return;
+    if (isOutWithBatch(self, id) or not queued(live.stage)) return;
+    live.iiHoldUntil := Int.max(live.iiHoldUntil, until);
+    place(self, live, #parked, Int.max(live.dueAt, Int.min(until, live.expiresAt)))
   };
 
   /// Nothing was enqueued; the entry goes back unchanged, or, where the app
@@ -334,12 +351,12 @@ module {
     ?entry.dueAt
   };
 
-  /// The time Internet Identity's answer parked a notification until, which a
-  /// resend does not move it before.
+  /// The time Internet Identity's answer said a notification not with it yet
+  /// waits for, which a resend does not move it before.
   public func iiHoldUntil(self : State, id : Nat64) : ?Time.Time {
     let ?entry = self.entries.get(Nat64.compare, id) else return null;
-    if (isOutWithBatch(self, id) or entry.stage != #parked or not entry.isHeldByII) return null;
-    ?entry.dueAt
+    if (isOutWithBatch(self, id) or not queued(entry.stage) or entry.iiHoldUntil == 0) return null;
+    ?entry.iiHoldUntil
   };
 
   /// Makes a notification that is not with Internet Identity yet due at

@@ -151,11 +151,12 @@ pub struct Entry {
     /// key, so a device woken for that one may still pull this content.
     #[n(12)]
     pub has_earlier_delivery: bool,
-    /// Parked until a time Internet Identity's answer set: a retry it asked
-    /// for, or the wait after it refused the application's configuration. A
-    /// resend does not move it earlier.
+    /// The time Internet Identity's answer said to wait for, zero for none:
+    /// a retry it asked for, or the wait after it refused the application's
+    /// configuration. Neither a resend nor its expiry moves the notification
+    /// before it.
     #[n(13)]
-    pub is_held_by_ii: bool,
+    pub ii_hold_until: u64,
 }
 
 /// When the second attempt after a failed call is made: late enough to leave
@@ -211,7 +212,7 @@ enum Row {
 
 /// The most a row encodes to: an entry with every number at its widest and the
 /// longest principal, which `the_widest_row_fits_its_bound` measures.
-const ROW_MAX_BYTES: u32 = 87;
+const ROW_MAX_BYTES: u32 = 95;
 
 impl Storable for Row {
     const BOUND: Bound = Bound::Bounded {
@@ -511,7 +512,7 @@ impl Store {
             size,
             dismissed: false,
             has_earlier_delivery,
-            is_held_by_ii: false,
+            ii_hold_until: 0,
         };
         self.place(entry, keys::WAITING, entry.expires_at);
 
@@ -525,11 +526,12 @@ impl Store {
         (slot.kind == keys::WAITING || slot.kind == keys::PARKED).then_some(entry.due_at)
     }
 
-    /// The time Internet Identity's answer parked a notification until, which
-    /// a resend does not move it before.
+    /// The time Internet Identity's answer said a notification not with it
+    /// yet waits for, which a resend does not move it before.
     pub fn ii_hold_until(&self, id: NotificationId) -> Option<u64> {
         let (slot, entry) = self.entry_of(id)?;
-        (slot.kind == keys::PARKED && entry.is_held_by_ii).then_some(entry.due_at)
+        (matches!(slot.kind, keys::WAITING | keys::PARKED) && entry.ii_hold_until > 0)
+            .then_some(entry.ii_hold_until)
     }
 
     /// Whether a send to `recipient` at `now` is not queued, since Internet
@@ -702,7 +704,6 @@ impl Store {
         }
 
         entry.retried = true;
-        entry.is_held_by_ii = false;
         entry.due_at = retry_at(now, entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
     }
@@ -710,11 +711,13 @@ impl Store {
     /// Internet Identity cannot reach the recipient: they are paused, and this
     /// notification is given up on. One the app dismissed is retired, and its
     /// cancellation is no drop.
+    /// The refusal is about the recipient, so they are paused even where a
+    /// resend has since replaced the notification, which then stands.
     pub fn refuse(&mut self, entry: Entry, now: u64) {
+        self.pauses.refuse(entry.recipient, now);
         if !self.is_out_with_batch(entry.id) {
             return;
         }
-        self.pauses.refuse(entry.recipient, now);
         if self.is_dismissed(entry.id) {
             self.retire(entry.id);
             return;
@@ -751,8 +754,11 @@ impl Store {
     /// which a resend does not move earlier. A retry at or past its expiry
     /// could not be made, so it is given up on now. One the app dismissed is
     /// not tried again: Internet Identity does not have it, so it is retired.
+    /// Where a resend has replaced it meanwhile, the replacement waits until
+    /// the retry time instead, with its own content.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64, now: u64) {
         if !self.is_out_with_batch(entry.id) {
+            self.hold_replacement(entry.id, retry_after);
             return;
         }
         if self.is_dismissed(entry.id) {
@@ -768,7 +774,23 @@ impl Store {
             return;
         }
         entry.due_at = retry_after;
-        entry.is_held_by_ii = true;
+        entry.ii_hold_until = retry_after;
+        self.place(entry, keys::PARKED, entry.due_at);
+    }
+
+    /// Holds the notification a resend queued under `id` until `until`, which
+    /// Internet Identity's answer to the one it replaced set, no earlier than
+    /// it already was and no later than its expiry. Its content and window
+    /// stay its own.
+    fn hold_replacement(&mut self, id: NotificationId, until: u64) {
+        let Some((slot, mut entry)) = self.entry_of(id) else {
+            return;
+        };
+        if slot.kind != keys::WAITING && slot.kind != keys::PARKED {
+            return;
+        }
+        entry.ii_hold_until = entry.ii_hold_until.max(until);
+        entry.due_at = entry.due_at.max(until.min(entry.expires_at));
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
@@ -1607,7 +1629,7 @@ mod tests {
             size: u64::MAX,
             dismissed: true,
             has_earlier_delivery: true,
-            is_held_by_ii: true,
+            ii_hold_until: u64::MAX,
         });
         let widest_slot = Row::Slot(Slot {
             kind: u8::MAX,

@@ -359,6 +359,86 @@ do {
   assert flush(w, HOUR + 1).sent == 0
 };
 
+func answered(batch : [Outbox.Entry], reason : II.NotAcceptedReason) : Flush.Outcome = #answered(
+  batch.map<Outbox.Entry, II.NotAccepted>(func(entry) = { id = entry.id; recipient = entry.recipient; reason })
+);
+
+func lasting(minutes : Nat) : Types.Notification = message("m", null, ?#minutes(minutes));
+
+// A resend while its batch is out waits for the retry Internet Identity asked
+// for the batch, with its own content.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  w.outbox.promote(HOUR);
+  let batch = w.outbox.take(10);
+
+  send(w, user(0), { message("m", null, null) with body = ?"newer" }, HOUR + 1);
+  let retryAfter = HOUR + MINUTE;
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #Deferred { retry_after = Int.abs(retryAfter).toNat64() }), HOUR + 2, noErrors);
+
+  assert w.outbox.backlog() == 1;
+  assert w.outbox.nextDue() == ?retryAfter;
+  assert flush(w, HOUR + 3).sent == 0;
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "m"), HOUR + 3)) {
+    case (?content) assert content.body == ?"newer";
+    case null assert false
+  };
+  assert flush(w, retryAfter).accepted == 1
+};
+
+// And waits out the configuration refused for the batch.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  w.outbox.promote(HOUR);
+  let batch = w.outbox.take(10);
+
+  send(w, user(0), message("m", null, null), HOUR + 1);
+  Flush.apply(w.outbox, w.pipeline, batch, #notAuthorized, HOUR + 2, noErrors);
+
+  assert w.outbox.nextDue() == ?(HOUR + 2 + Flush.MISCONFIGURED_RETRY);
+  assert flush(w, HOUR + 3).sent == 0
+};
+
+// A refusal of a batch a resend replaced still pauses the recipient, and the
+// replacement stands.
+do {
+  let w = world(10);
+  noChannel(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  w.outbox.promote(HOUR);
+  let batch = w.outbox.take(10);
+
+  send(w, user(0), message("m", null, null), HOUR + 1);
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #NoChannel), HOUR + 2, noErrors);
+
+  assert w.outbox.isPaused(user(0), HOUR + 2);
+  assert w.outbox.backlog() == 1;
+  assert totals(w).dropped == 0
+};
+
+// A short-lived resend does not lose the retry time Internet Identity asked
+// for, for a longer-lived one after it.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  send(w, user(0), lasting(60), HOUR);
+  w.outbox.promote(HOUR);
+  let batch = w.outbox.take(10);
+  let retryAfter = HOUR + 20 * MINUTE;
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #Deferred { retry_after = Int.abs(retryAfter).toNat64() }), HOUR, noErrors);
+
+  send(w, user(0), lasting(10), HOUR + 1);
+  send(w, user(0), lasting(60), HOUR + 2);
+
+  assert w.outbox.nextDue() == ?retryAfter;
+  assert flush(w, retryAfter - 1).sent == 0;
+  assert flush(w, retryAfter).accepted == 1
+};
+
 // A resend still shortens the retry after a failed call.
 do {
   let w = world(10);
