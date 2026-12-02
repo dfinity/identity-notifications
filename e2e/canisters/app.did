@@ -1,0 +1,35 @@
+// What both test apps answer, the Rust one and the Motoko one alike.
+type Value = variant {
+  Blob : blob;
+  Text : text;
+  Nat : nat;
+  Int : int;
+  Array : vec Value;
+  Map : vec record { text; Value };
+};
+
+type Content = record {
+  title : text;
+  body : opt text;
+  url : opt text;
+  metadata : opt vec record { text; Value };
+  dismissed : bool;
+};
+
+type Status = record {
+  // Notifications waiting for Internet Identity to accept them.
+  backlog : nat64;
+  // What keeps them waiting: origin, sender, not_authorized_sender or
+  // not_listed_frontend.
+  misconfigured : opt text;
+};
+
+service : {
+  // Sends `to` a notification with this key, title and body, linking to /inbox.
+  send : (to : principal, key : text, title : text, body : opt text) -> ();
+  dismiss : (to : principal, key : text) -> ();
+  status : () -> (Status) query;
+  _internet_identity_notification_content : (nat64) -> (opt Content) query;
+  _internet_identity_notification_received : (nat64) -> ();
+  _internet_identity_notification_opened : (nat64) -> ();
+};

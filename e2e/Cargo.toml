@@ -1,0 +1,20 @@
+[package]
+name = "identity-notifications-e2e"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "End-to-end tests: the libraries' test apps against the latest Internet Identity release, in PocketIC."
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+candid = "0.10"
+hkdf = "0.12"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "sha256"] }
+# The PocketIC server `prepare.sh` downloads has to match this version.
+pocket-ic = "=16.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+sha2 = "0.10"
+
+[workspace]
+members = ["canisters/rust"]

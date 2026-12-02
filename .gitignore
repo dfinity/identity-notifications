@@ -5,3 +5,5 @@
 **/*.wasm
 .DS_Store
 .claude
+/e2e/target
+/e2e/.cache
