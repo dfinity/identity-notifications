@@ -182,7 +182,10 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
               };
               switch pendingDueAt {
                 case (?pending) {
-                  let floor = switch iiHoldUntil { case (?hold) hold; case null 0 };
+                  let floor = switch iiHoldUntil {
+                    case (?hold) hold;
+                    case null 0
+                  };
                   state.outbox.reschedule(id, Int.max(Int.min(pending, now + delay), floor), now)
                 };
                 case null if (delay > 0) state.outbox.reschedule(id, now + delay, now)
