@@ -132,18 +132,33 @@
 
 ### Upgrading from 0.3
 
+0.3 kept its state as stable fields of the app's actor, which an upgrade has
+to drop explicitly, and it does not compile in a project with an
+enhanced-migration chain (M0250). The upgrade to 0.4 drops the notifications
+still queued and the metrics so far, once.
+
 1. Declare the library's state and pass it to the mixin, with `null` or an
-   error handler:
+   error handler, and drop 0.3's fields with `NotificationState.drop03` for
+   this one upgrade:
 
    ```motoko
    import NotificationState "mo:identity-notifications/State";
 
+   (with migration = NotificationState.drop03)
    actor {
      let notificationState = NotificationState.initState();
      include Notifications<system>(notificationState, null);
      // ...
    };
    ```
+
+   The compiler warns (M0207) once for each field it drops: `outbox`,
+   `pipeline`, `batchLimit`, `misconfigured` and `seeded`. Take the
+   `(with migration = ...)` line out again before the next upgrade, which
+   finds none of them. An app that sets up an enhanced-migration chain with
+   this upgrade drops the same fields in its first migration file instead:
+   its input declares them with the types of `NotificationState.Fields03`, and
+   it returns `{ notificationState = NotificationState.initState() }`.
 
 2. Add `metadata = null;` and `delay = null;` to every notification the app
    builds, make its `body` a `?Text`, replace `expiresAt` with `expiresIn`, and

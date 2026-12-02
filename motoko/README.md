@@ -160,6 +160,10 @@ the app. One that changes it incompatibly ships a frozen migration module in
 this package, with the old and new types inline, and says which; the app calls
 its `migrate` from one file of its own migration chain.
 
+0.3 kept its state as stable fields of the actor. An app upgrading from it
+drops them once with `(with migration = NotificationState.drop03)`, losing
+what was queued and the metrics so far; the changelog has the steps.
+
 ## Development
 
 ```
