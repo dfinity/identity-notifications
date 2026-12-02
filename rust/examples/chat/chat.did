@@ -81,9 +81,6 @@ type ErrorKind = variant {
   ExpiredUnsent;
   // The title was longer than 128 characters, and was cut.
   TitleTooLong;
-  // `expires_in` was less than five minutes, and was raised to five
-  // minutes.
-  ExpiryTooSoon;
   // Internet Identity answered with an internal error; the detail has its
   // message. The batch is tried again.
   InternalCanisterError;
@@ -98,6 +95,8 @@ type ErrorKind = variant {
   // The funnel was empty, longer than 64 characters, or held control
   // characters or bidi overrides.
   FunnelInvalid;
+  // `delay` was more than an hour, and was cut to an hour.
+  DelayTooLong;
   // The batch was larger than Internet Identity takes; the detail has its
   // limit. Sent again in smaller batches.
   BatchTooLarge;
@@ -122,34 +121,16 @@ type ErrorKind = variant {
   // characters or bidi overrides. It was fixed, or dropped where it could
   // not be.
   UrlInvalid;
-};
-// One kind of error as it was last seen, and how often. Repeats of the same
-// kind with the same value are one entry.
-// 
-// It holds user data: the value an app passed, such as the text of a chat
-// message given as a title, and who the notification was for.
-type ErrorSeen = record {
-  // The key the app gave, cut to 256 characters.
-  key : opt text;
-  // The field of the [`Notification`] it is about, such as `"title"`.
-  field : opt text;
-  // The value the app gave, cut to 256 characters.
-  value : opt text;
-  kind : ErrorKind;
-  count : nat64;
-  recipient : opt principal;
-  // What happened, such as "412 characters, cut to 128", or Internet
-  // Identity's message.
-  detail : text;
-  last_at : nat64;
-  first_at : nat64;
+  // `expires_in` was less than five minutes, and was raised to five
+  // minutes.
+  ExpiryTooSoon;
 };
 // What became of the notifications an app labelled with one funnel name.
 type Funnel = record { name : text; counts : Counts };
 type Message = record { at : nat64; from : principal; "text" : text };
+// Counts only, with no user data, so an app can expose it as it is. The
+// errors behind them are in [`crate::recent_errors`].
 type Metrics = record {
-  // The last 50 errors, newest first. Holds user data: see [`ErrorSeen`].
-  recent_errors : vec ErrorSeen;
   // What keeps notifications in the outbox now, and since when.
   misconfigured : opt MisconfiguredSince;
   // Up to 720 buckets, oldest first. Hours with no traffic are absent.

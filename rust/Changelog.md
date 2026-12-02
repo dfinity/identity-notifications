@@ -106,13 +106,18 @@
   notification is sent; the whole notification was dropped.
 * A notification for the anonymous principal is dropped, and counted.
 * Breaking change: `metrics()` reports errors. `Bucket` has `errors`, how often
-  each `ErrorKind` happened in that hour, and `Metrics` has `recent_errors`, the
+  each `ErrorKind` happened in that hour, and `recent_errors()` returns the
   last 50 as `ErrorSeen`, newest first, an exact repeat updating its entry. They
   cover input `send` fixed, refusals and failed calls to Internet Identity, the
   configuration problems `misconfigured` reports, now counted once per attempt,
-  and notifications lost without any channel showing them. `recent_errors`
-  holds user data, so a method an app writes to expose metrics returns what it
-  derives from them, not `Metrics` as it is.
+  and notifications lost without any channel showing them. `metrics()` holds
+  counts only, so an app can expose it as it is; `recent_errors()` holds user
+  data, and is for the app's operators alone.
+* A notification can be held before it goes out: `Notification::delay`, a
+  `Duration` counted from the send, parks it until then, and `dismiss` deletes
+  it while it is held. An app uses it to give a recipient who is looking at the
+  app time to read a message before their other devices are notified. More
+  than an hour is cut to an hour, counted as `ErrorKind::DelayTooLong`.
 * Breaking change: `init` takes a third argument, `on_error`, a function called
   with each error from the library's own timer, never inside `send`. At most
   100 reports wait for it. `None` keeps to `metrics()`.
@@ -127,9 +132,7 @@
 3. Wrap each notification's `body` in `Some`, replace `expires_at` with
    `expires_in`, and give `url` as a path where it is on the app's own
    frontend.
-4. Return what the app derives from `metrics()` in any method that exposes it,
-   rather than `Metrics` with its `recent_errors`.
-5. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
+4. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
    notifications still queued are dropped, and nothing traps.
 
 ## 0.1.2

@@ -68,6 +68,13 @@ pub struct Notification {
     /// five minutes is raised to five minutes, and more than the day it keeps
     /// one for is cut to a day.
     pub expires_in: Option<Duration>,
+    /// How long to hold it before it goes out, from when it is sent: the time
+    /// a recipient who is looking at the app has to read and dismiss it, so
+    /// their other devices are not notified of what they saw. [`crate::dismiss`]
+    /// deletes it while it is held. `None` sends it at once. More than an hour
+    /// is cut to an hour. The expiry still counts from the send, so a delay
+    /// longer than `expires_in` leaves nothing to send.
+    pub delay: Option<Duration>,
     /// Which funnel to count this notification in, on top of the hour it was
     /// sent in. One campaign, one kind of notification: whatever the app wants
     /// to read a conversion rate for. A funnel costs a row until it is
@@ -277,6 +284,9 @@ pub enum ErrorKind {
     /// showed it.
     #[n(24)]
     Evicted,
+    /// `delay` was more than an hour, and was cut to an hour.
+    #[n(25)]
+    DelayTooLong,
 }
 
 /// One kind of error as it was last seen, and how often. Repeats of the same
@@ -341,6 +351,8 @@ pub struct MisconfiguredSince {
     pub since: u64,
 }
 
+/// Counts only, with no user data, so an app can expose it as it is. The
+/// errors behind them are in [`crate::recent_errors`].
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Metrics {
     /// Up to 720 buckets, oldest first. Hours with no traffic are absent.
@@ -351,8 +363,6 @@ pub struct Metrics {
     pub backlog: u64,
     /// What keeps notifications in the outbox now, and since when.
     pub misconfigured: Option<MisconfiguredSince>,
-    /// The last 50 errors, newest first. Holds user data: see [`ErrorSeen`].
-    pub recent_errors: Vec<ErrorSeen>,
 }
 
 /// Internet Identity scopes notification ids to `(origin, recipient)`.

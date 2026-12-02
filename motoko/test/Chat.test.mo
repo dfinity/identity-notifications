@@ -53,6 +53,7 @@ func message(key : Text, urgency : ?Types.Urgency, expiresIn : ?Time.Duration) :
   key = ?key;
   urgency;
   expiresIn;
+  delay = null;
   funnel = null;
   metadata = null
 };

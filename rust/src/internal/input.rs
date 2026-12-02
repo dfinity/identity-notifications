@@ -24,6 +24,9 @@ pub const SHORTEST_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// The longest Internet Identity keeps a notification.
 pub const LONGEST_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The longest a notification is held before it goes out.
+pub const LONGEST_DELAY: Duration = Duration::from_secs(60 * 60);
+
 /// How deep a notification's metadata may nest: a value in the map is one
 /// level, and each `Array` or `Map` it holds adds one. Eight levels hold more
 /// structure than a service worker's data for one notification needs, and keep
@@ -43,11 +46,12 @@ pub struct Issue {
 }
 
 /// A notification as it is sent: every field within its limits, its url in
-/// the form it is stored in, and how long it lives.
+/// the form it is stored in, how long it lives, and how long it is held first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Normalized {
     pub notification: Notification,
     pub lifetime: Duration,
+    pub delay: Duration,
     pub issues: Vec<Issue>,
 }
 
@@ -77,6 +81,8 @@ pub fn normalize(notification: Notification, origin: &str) -> Normalized {
         fits
     });
     let lifetime = lifetime(notification.expires_in, &mut issues);
+    let given_delay = notification.delay;
+    let delay = given_delay.map_or(Duration::ZERO, |given| delay(given, &mut issues));
 
     Normalized {
         notification: Notification {
@@ -86,10 +92,12 @@ pub fn normalize(notification: Notification, origin: &str) -> Normalized {
             key: notification.key,
             urgency: notification.urgency,
             expires_in: Some(lifetime),
+            delay: given_delay.map(|_| delay),
             funnel,
             metadata,
         },
         lifetime,
+        delay,
         issues,
     }
 }
@@ -360,6 +368,19 @@ fn lifetime(expires_in: Option<Duration>, issues: &mut Vec<Issue>) -> Duration {
         }
         Some(duration) => duration,
     }
+}
+
+fn delay(given: Duration, issues: &mut Vec<Issue>) -> Duration {
+    if given <= LONGEST_DELAY {
+        return given;
+    }
+    issues.push(Issue {
+        kind: ErrorKind::DelayTooLong,
+        field: "delay",
+        value: None,
+        detail: format!("{} seconds, cut to an hour", given.as_secs()),
+    });
+    LONGEST_DELAY
 }
 
 /// `text` cut to its first `limit` characters, where it is longer. No
@@ -751,6 +772,32 @@ mod tests {
         let five = expiring(Some(Duration::from_secs(300)));
         assert_eq!(five.lifetime, Duration::from_secs(300));
         assert!(five.issues.is_empty());
+    }
+
+    #[test]
+    fn a_delay_is_kept_up_to_an_hour() {
+        let delayed = |delay: Option<Duration>| {
+            normalized(Notification {
+                title: "x".into(),
+                delay,
+                ..Default::default()
+            })
+        };
+
+        let none = delayed(None);
+        assert_eq!(none.delay, Duration::ZERO);
+        assert_eq!(none.notification.delay, None);
+        assert!(none.issues.is_empty());
+        let half_a_minute = delayed(Some(Duration::from_secs(30)));
+        assert_eq!(half_a_minute.delay, Duration::from_secs(30));
+        assert!(half_a_minute.issues.is_empty());
+        let hour = delayed(Some(LONGEST_DELAY));
+        assert_eq!(hour.delay, LONGEST_DELAY);
+        assert!(hour.issues.is_empty());
+        let longer = delayed(Some(LONGEST_DELAY + Duration::from_nanos(1)));
+        assert_eq!(longer.delay, LONGEST_DELAY);
+        assert_eq!(longer.notification.delay, Some(LONGEST_DELAY));
+        assert_eq!(kinds(&longer), vec![ErrorKind::DelayTooLong]);
     }
 
     #[test]

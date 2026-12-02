@@ -69,8 +69,15 @@ impl World {
         let lifetime = notification
             .expires_in
             .map_or(RETENTION, |lifetime| lifetime.as_nanos() as u64);
-        self.store
+        let delay = notification
+            .delay
+            .map_or(0, |delay| delay.as_nanos() as u64);
+        let added = self
+            .store
             .add(to, notification, now + lifetime, CAPACITY, now);
+        if let Some(id) = added.filter(|_| delay > 0) {
+            self.store.delay_until(id, now + delay);
+        }
     }
 
     /// One flush: what Internet Identity would answer, applied the way the
@@ -252,6 +259,60 @@ fn a_second_refusal_drops_the_notification_and_its_content() {
     assert_eq!((second.sent, second.accepted), (1, 0));
     assert_eq!(world.store.backlog(), 0);
     assert_eq!(world.dropped(), 1);
+}
+
+fn held(key: &str) -> Notification {
+    Notification {
+        delay: Some(Duration::from_secs(30)),
+        ..message(key, None)
+    }
+}
+
+#[test]
+fn a_delayed_notification_goes_out_when_its_delay_is_up() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let delay = 30_000_000_000;
+
+    world.send(user(0), held("chat-room"), HOUR);
+
+    assert_eq!(world.store.next_due(), Some(HOUR + delay));
+    assert_eq!(world.flush(HOUR).sent, 0, "held");
+    assert_eq!(world.flush(HOUR + delay - 1).sent, 0, "still held");
+    let flushed = world.flush(HOUR + delay);
+    assert_eq!((flushed.sent, flushed.accepted), (1, 1));
+}
+
+#[test]
+fn a_held_notification_is_deleted_by_dismiss() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+
+    world.send(user(0), held("chat-room"), HOUR);
+    let id = identity_notifications::internal::ids::keyed(user(0), "chat-room");
+    assert!(world.store.content_of(id, HOUR).is_some());
+
+    world.store.dismiss(user(0), "chat-room");
+
+    assert_eq!(world.store.content_of(id, HOUR), None);
+    assert_eq!(world.store.backlog(), 0);
+    assert_eq!(world.store.next_due(), None);
+    assert_eq!(world.flush(HOUR + MINUTE).sent, 0);
+    assert_eq!(world.dropped(), 0);
+}
+
+#[test]
+fn a_resend_while_held_holds_it_for_the_new_delay() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let delay = 30_000_000_000;
+
+    world.send(user(0), held("chat-room"), HOUR);
+    world.send(user(0), held("chat-room"), HOUR + 20_000_000_000);
+
+    assert_eq!(world.flush(HOUR + delay).sent, 0, "held for the second");
+    let flushed = world.flush(HOUR + 20_000_000_000 + delay);
+    assert_eq!((flushed.sent, flushed.accepted), (1, 1));
 }
 
 #[test]

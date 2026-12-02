@@ -90,6 +90,7 @@ actor {
             key = ?conversation.id;
             urgency = null;
             expiresIn = null;
+            delay = null;
             funnel = null;
             metadata = null
           }

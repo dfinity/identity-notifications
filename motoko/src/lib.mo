@@ -30,7 +30,7 @@ import Types "Types";
 ///     notifications.send(to, {
 ///       title = "New message"; body = ?text; url = ?"/chats/7";
 ///       key = ?("chat-" # Principal.toText(caller));
-///       urgency = null; expiresIn = null; funnel = null; metadata = null;
+///       urgency = null; expiresIn = null; delay = null; funnel = null; metadata = null;
 ///     });
 ///   };
 /// };
@@ -93,7 +93,7 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
         case (#ok(config)) config.origin;
         case (#err(_)) ""
       };
-      let { notification; lifetime; issues } = Input.normalize(given, origin);
+      let { notification; lifetime; delay; issues } = Input.normalize(given, origin);
       for (issue in issues.values()) {
         recordError(
           issue.kind,
@@ -151,11 +151,12 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
           );
           switch added {
             case null refused(#overCapacity, "does not fit " # config.capacityBytes.toText() # " bytes, even after eviction");
-            case (?{ lost }) {
+            case (?{ id; lost }) {
               for (entry in lost.values()) {
                 Flush.count(state.pipeline, entry, #dropped);
                 recordError(#evicted, Metrics.forRecipient(entry.recipient, "evicted to make room"))
               };
+              if (delay > 0) state.outbox.delayUntil(id, now + delay);
               arm<system>()
             }
           }
@@ -180,20 +181,22 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
       state.outbox.dismiss(recipient, key)
     };
 
-    /// The delivery pipeline, hour by hour, and the last errors.
-    ///
-    /// `recentErrors` holds user data: the values an app passed, such as the
-    /// text of a chat message given as a title, and who they were for. The
-    /// library exposes nothing by itself, so a method an app writes to expose
-    /// metrics returns what it derives from them, such as the hours and the
-    /// funnels, not this record as it is.
+    /// The delivery pipeline, hour by hour: counts only, which an app can
+    /// expose as they are.
     public func metrics() : Types.Metrics = {
       hours = state.pipeline.snapshot();
       funnels = state.pipeline.funnels();
       backlog = state.outbox.backlog();
-      misconfigured = state.misconfigured;
-      recentErrors = state.pipeline.recentErrors
+      misconfigured = state.misconfigured
     };
+
+    /// The last 50 errors, newest first, with the value that caused each.
+    ///
+    /// They hold user data: the values an app passed, such as the text of a
+    /// chat message given as a title, and who they were for. The library
+    /// exposes nothing by itself, so a method an app writes to expose them is
+    /// for its operators alone.
+    public func recentErrors() : [Types.ErrorSeen] = state.pipeline.recentErrors;
 
     /// Drops a funnel's row. What it counted goes with it, and notifications
     /// still carrying it are counted in their hour alone. `name` is cleaned as

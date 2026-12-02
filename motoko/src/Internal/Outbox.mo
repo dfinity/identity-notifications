@@ -293,6 +293,17 @@ module {
     place(self, entry, #waiting, now)
   };
 
+  /// Holds a notification that is not with Internet Identity yet until
+  /// `dueAt`, parked as a retry is, so the flush that wakes for parked entries
+  /// sends it then. One already parked until later, such as one Internet
+  /// Identity asked for later, keeps its later time, and none is held past its
+  /// expiry.
+  public func delayUntil(self : State, id : Nat64, dueAt : Time.Time) {
+    let ?entry = self.entries.get(Nat64.compare, id) else return;
+    if (isOutWithBatch(self, id) or not queued(entry.stage)) return;
+    place(self, entry, #parked, Int.min(Int.max(entry.dueAt, dueAt), entry.expiresAt))
+  };
+
   /// Returns parked entries to their lanes once they are due.
   public func promote(self : State, now : Time.Time) {
     for (entry in due(self.parked, now).values()) {

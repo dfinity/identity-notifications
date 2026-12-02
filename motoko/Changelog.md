@@ -7,8 +7,7 @@
   migration chain with `NotificationState.initState()` from
   `mo:identity-notifications/State`, and passes it to the mixin:
   `include Notifications<system>(notificationState)`. The mixin keeps no stable
-  state of its own. An upgrade from an earlier version starts from a fresh
-  state: its migration discards the fields the mixin declared before.
+  state of its own.
 * `notification_capacity_mb` counts content in UTF-8 bytes, as Rust does.
   Title, body, url and metadata were counted in characters, so text that is
   not ASCII, such as emoji, filled up to four times the memory the ceiling
@@ -112,13 +111,21 @@
   notification is sent; the whole notification was dropped.
 * A notification for the anonymous principal is dropped, and counted.
 * Breaking change: `metrics()` reports errors. `Types.Bucket` has `errors`, how often
-  each `Types.ErrorKind` happened in that hour, and `Types.Metrics` has `recentErrors`, the
+  each `Types.ErrorKind` happened in that hour, and `recentErrors()` returns the
   last 50 as `Types.ErrorSeen`, newest first, an exact repeat updating its entry. They
   cover input `send` fixed, refusals and failed calls to Internet Identity, the
   configuration problems `misconfigured` reports, now counted once per attempt,
-  and notifications lost without any channel showing them. `recentErrors`
-  holds user data, so a method an app writes to expose metrics returns what it
-  derives from them, not `Types.Metrics` as it is.
+  and notifications lost without any channel showing them. `metrics()` holds
+  counts only, so an app can expose it as it is; `recentErrors()` holds user
+  data, and is for the app's operators alone.
+* A notification can be held before it goes out: `delay`, a `Time.Duration`
+  counted from the send, parks it until then, and `dismiss` deletes it while it
+  is held. An app uses it to give a recipient who is looking at the app time to
+  read a message before their other devices are notified. More than an hour is
+  cut to an hour, counted as `#delayTooLong`.
+* Breaking change: `Types.Notification` has a new field, `delay`, so every
+  notification an app builds needs `delay = null` where it sets none, and
+  `Types.ErrorKind` has a new case, `#delayTooLong`.
 * Breaking change: the mixin takes a second argument, `onError`, a function
   called with each error from the library's own timer, never inside `send`. At
   most 100 reports wait for it. `null` keeps to `metrics()`.
@@ -132,90 +139,17 @@
    import NotificationState "mo:identity-notifications/State";
 
    actor {
-     let notificationState : NotificationState.State;
+     let notificationState = NotificationState.initState();
      include Notifications<system>(notificationState, null);
      // ...
    };
    ```
 
-2. Add `metadata = null;` to every notification the app builds, make its
-   `body` a `?Text`, replace `expiresAt` with `expiresIn`, and give `url` as a
-   path where it is on the app's own frontend.
-3. Return what the app derives from `notifications.metrics()` in any method
-   that exposes it, rather than `Types.Metrics` with its `recentErrors`.
-4. Handle `#notListedFrontend` in any `switch` over `Types.Misconfigured` that
+2. Add `metadata = null;` and `delay = null;` to every notification the app
+   builds, make its `body` a `?Text`, replace `expiresAt` with `expiresIn`, and
+   give `url` as a path where it is on the app's own frontend.
+3. Handle `#notListedFrontend` in any `switch` over `Types.Misconfigured` that
    names every case.
-5. 0.3 kept its state as stable fields of the app's actor, which an upgrade has
-   to drop explicitly, and could not be used with an enhanced-migration chain.
-   Set one up (`[canisters.<name>.migrations] chain = "<dir>"` in `mops.toml`,
-   and the app's own stable fields declared without initializers), with this as
-   its first file, named by the current UTC time (`YYYYMMDD_HHMMSS.mo`). It drops
-   the queued notifications and the metrics so far, and initialises
-   `notificationState`.
-
-   ```motoko
-   import Map "mo:core/Map";
-   import PriorityQueue "mo:core/PriorityQueue";
-   import NotificationState "mo:identity-notifications/State";
-
-   // Drops the state the identity-notifications 0.3 mixin kept as stable fields
-   // of the actor, and starts the state 0.4 takes as a parameter. Notifications
-   // still queued and the metrics so far are dropped.
-   module {
-     type Entry = {
-       id : Nat64;
-       recipient : Principal;
-       var lane : Nat;
-       var expiresAt : Int;
-       var dueAt : Int;
-       var stage : { #nowhere; #waiting; #parked; #accepted };
-       var retried : Bool;
-       var received : Bool;
-       var opened : Bool;
-       queuedHour : Int;
-       funnel : ?Text;
-     };
-
-     type Counts = {
-       var queued : Nat;
-       var accepted : Nat;
-       var received : Nat;
-       var opened : Nat;
-       var dropped : Nat;
-       var deferred : Nat;
-     };
-
-     type OldActor = {
-       outbox : {
-         ready : { lanes : [PriorityQueue.PriorityQueue<Entry>] };
-         parked : Map.Map<(Int, Nat64), Entry>;
-         accepted : Map.Map<(Int, Nat64), Entry>;
-         content : Map.Map<Nat64, { title : Text; body : Text; url : ?Text }>;
-         entries : Map.Map<Nat64, Entry>;
-         var counter : Nat64;
-         var idSeed : Nat64;
-         var bytes : Nat;
-         var queued : Nat;
-       };
-       pipeline : {
-         hours : Map.Map<Int, Counts>;
-         funnels : Map.Map<Text, Counts>;
-       };
-       var batchLimit : Nat;
-       var misconfigured : ?{
-         why : { #origin; #sender; #notAuthorizedSender };
-         since : Int;
-       };
-       var seeded : Bool;
-     };
-
-     type NewActor = { notificationState : NotificationState.State };
-
-     public func migration(_ : OldActor) : NewActor {
-       { notificationState = NotificationState.initState() };
-     };
-   };
-   ```
 
 ## 0.3.2
 

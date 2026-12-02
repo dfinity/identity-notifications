@@ -30,6 +30,7 @@ actor {
         key = ?("chat-" # caller.toText());
         urgency = null;
         expiresIn = null;
+        delay = null;
         funnel = null;
         metadata = null;
       },
@@ -51,15 +52,16 @@ as a path such as `/chats/7`: the library joins it to `notification_origin`
 when a device pulls the content, so the app never needs its own origin. An
 absolute `https://` url is kept, for another frontend of the same derivation
 origin; any other scheme is dropped. `expiresIn` is how long the notification
-is worth showing: an hour by default, from five minutes to a day. Each field's rules are
-on `Types.Notification`.
+is worth showing: an hour by default, from five minutes to a day. `delay` holds
+it before it goes out, for at most an hour. Each field's rules are on
+`Types.Notification`.
 
-What was fixed, and everything that stops a notification afterwards, is an
-`Types.ErrorKind` counted per hour in `metrics().hours`, and the last 50 are in
-`metrics().recentErrors` with the value that caused them. Those hold user data,
-such as the text of a message given as a title, so a method the app writes to
-expose metrics returns what it derives from them, such as the hours and the
-funnels, and not `Types.Metrics` as it is. To hear about each error as it happens,
+What was fixed, and everything that stops a notification afterwards, is a
+`Types.ErrorKind` counted per hour in `metrics().hours`, and `recentErrors()`
+returns the last 50 with the value that caused them. `metrics()` holds counts
+only, so an app can expose it as it is. `recentErrors()` holds user data, such
+as the text of a message given as a title, so a method the app writes to expose
+it is for its operators alone. To hear about each error as it happens,
 pass a function as the mixin's second argument in place of `null`; it is called
 from the library's own timer, never inside `send`.
 
@@ -70,11 +72,12 @@ look up an image by. It is an ICRC-3 map from text to `Types.Value` (blob, text,
 int, array or map). Everything in it counts toward the capacity ceiling, each
 value and each map entry 8 bytes on top of what it holds.
 
-Two more calls complete the surface:
+Three more calls complete the surface:
 
 ```motoko
 notifications.dismiss(recipient, "chat-" # sender.toText());  // no longer needed
-notifications.metrics();                         // the pipeline, hour by hour, and the last errors
+notifications.metrics();                         // the pipeline, hour by hour
+notifications.recentErrors();                    // the last errors, with user data
 ```
 
 Types come from their own module:
@@ -128,10 +131,22 @@ app with an enhanced-migration chain declares it type-only,
 ### Not notifying someone who is already looking
 
 Decide in your canister before calling `send`. While a page is visible,
-focused and in use (input in the last minute), it tells your canister every 5
-seconds what it shows. Skip `send` about that to a recipient whose last report
-is under 10 seconds old. The report only records the time; `dismiss` belongs
-in the call that records what the person has read.
+focused and in use (input in the last minute), it tells your canister what it
+shows every 30 seconds, and at once when it opens a conversation or regains
+focus. Send about that to a recipient whose last report is under 40 seconds
+old with a `delay` of 30 seconds: the read call that records what they have
+seen calls `dismiss`, which deletes the notification while it is held, so
+their other devices are only notified of what they did not read in time. The
+report only records the time.
+
+These numbers suit a chat. The report interval trades update calls against
+how soon the canister knows someone is looking, which is why opening a
+conversation or regaining focus reports at once. The window is the interval
+plus the time a call takes to land, with some slack; a longer one only means
+more sends wait out the delay after someone leaves. The delay is how long
+someone can look away before their other devices are notified, and must
+exceed the time the page takes to show a message and record it read. Pick
+`expiresIn` longer than the delay: it counts from the send.
 
 ## Upgrades
 

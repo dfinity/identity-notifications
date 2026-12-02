@@ -30,6 +30,7 @@ func note(title : Text, key : ?Text, urgency : ?{ #veryLow; #low; #normal; #high
   key;
   urgency;
   expiresIn = null;
+  delay = null;
   funnel = null;
   metadata = null
 };
@@ -942,4 +943,46 @@ do {
 
   assert o.nextExpiry() == ?(2 * HOUR);
   assert o.nextDue() == ?0
+};
+
+// A delayed notification is held until its time, then goes out.
+do {
+  let o = Outbox.empty();
+  let delay = 30_000_000_000;
+  let held = id(addId(o, alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
+  o.delayUntil(held, delay);
+
+  assert o.nextDue() == ?delay;
+  o.promote(delay - 1);
+  assert o.take(10).size() == 0;
+  o.promote(delay);
+  assert o.take(10).size() == 1
+};
+
+// A resend while one is held holds it for the new delay.
+do {
+  let o = Outbox.empty();
+  let delay = 30_000_000_000;
+  let held = id(addId(o, alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
+  o.delayUntil(held, delay);
+  ignore addId(o, alice, note("two", ?"k", null), 0, HOUR, 1_000_000, 20_000_000_000);
+  o.delayUntil(held, 20_000_000_000 + delay);
+
+  o.promote(delay);
+  assert o.take(10).size() == 0;
+  o.promote(20_000_000_000 + delay);
+  assert o.take(10).size() == 1
+};
+
+// Dismissing a held notification deletes it, entry and content.
+do {
+  let o = Outbox.empty();
+  let held = id(addId(o, alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
+  o.delayUntil(held, 30_000_000_000);
+
+  o.dismiss(alice, "k");
+
+  assert o.contentOf(held, 0) == null;
+  assert o.backlog() == 0;
+  assert o.nextDue() == null
 }

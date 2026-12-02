@@ -145,6 +145,7 @@ pub fn send(recipient: Principal, notification: Notification) {
     let Normalized {
         notification,
         lifetime,
+        delay,
         issues,
     } = input::normalize(notification, origin);
 
@@ -218,6 +219,7 @@ pub fn send(recipient: Principal, notification: Notification) {
     }
 
     let lifetime = u64::try_from(lifetime.as_nanos()).unwrap_or(u64::MAX);
+    let delay = u64::try_from(delay.as_nanos()).unwrap_or(u64::MAX);
     let added = with_store(|store| {
         let added = store.add(
             recipient,
@@ -226,6 +228,9 @@ pub fn send(recipient: Principal, notification: Notification) {
             config.capacity_bytes as u64,
             now,
         );
+        if let Some(id) = added.filter(|_| delay > 0) {
+            store.delay_until(id, now.saturating_add(delay));
+        }
         if added.is_none() {
             refused(
                 store,
@@ -281,28 +286,31 @@ pub fn dismiss(recipient: Principal, key: &str) {
     with_store(|store| store.dismiss(recipient, key));
 }
 
-/// The delivery pipeline, hour by hour, and the last errors.
-///
-/// `recent_errors` holds user data: the values an app passed, such as the text
-/// of a chat message given as a title, and who they were for. The library
-/// exposes nothing by itself, so a method an app writes to expose metrics
-/// returns what it derives from them, such as the hours and the funnels, not
-/// this struct as it is.
+/// The delivery pipeline, hour by hour: counts only, which an app can expose
+/// as they are.
 pub fn metrics() -> Metrics {
     with_store(|store| Metrics {
         hours: store.hours(),
         funnels: store.funnels(),
         backlog: store.backlog(),
         misconfigured: store.misconfigured(),
-        recent_errors: store.recent_errors(),
     })
     .unwrap_or(Metrics {
         hours: Vec::new(),
         funnels: Vec::new(),
         backlog: 0,
         misconfigured: None,
-        recent_errors: Vec::new(),
     })
+}
+
+/// The last 50 errors, newest first, with the value that caused each.
+///
+/// They hold user data: the values an app passed, such as the text of a chat
+/// message given as a title, and who they were for. The library exposes
+/// nothing by itself, so a method an app writes to expose them is for its
+/// operators alone.
+pub fn recent_errors() -> Vec<ErrorSeen> {
+    with_store(|store| store.recent_errors()).unwrap_or_default()
 }
 
 /// Answers a content pull, by Internet Identity or by the recipient's own

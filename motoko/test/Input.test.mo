@@ -12,6 +12,7 @@ func plain(title : Text) : Types.Notification = {
   key = null;
   urgency = null;
   expiresIn = null;
+  delay = null;
   funnel = null;
   metadata = null
 };
@@ -234,6 +235,25 @@ do {
   let five = expiring(?#minutes 5);
   assert five.lifetime == 300_000_000_000;
   assert five.issues.size() == 0
+};
+
+// A delay is kept up to an hour, and longer is cut to an hour.
+do {
+  func delayed(delay : ?Time.Duration) : Input.Normalized = Input.normalize({ plain("x") with delay }, ORIGIN);
+
+  let none = delayed(null);
+  assert none.delay == 0;
+  assert none.notification.delay == null;
+  assert none.issues.size() == 0;
+  let halfAMinute = delayed(?#seconds 30);
+  assert halfAMinute.delay == 30_000_000_000;
+  assert halfAMinute.issues.size() == 0;
+  let hour = delayed(?#hours 1);
+  assert hour.delay == Input.LONGEST_DELAY;
+  assert hour.issues.size() == 0;
+  let longer = delayed(?#nanoseconds(Input.LONGEST_DELAY + 1));
+  assert longer.delay == Input.LONGEST_DELAY;
+  assert kinds(longer) == [#delayTooLong]
 };
 
 // Metadata nested too deep is dropped, and the rest is sent.

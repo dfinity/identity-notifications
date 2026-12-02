@@ -504,6 +504,22 @@ impl Store {
         Some(id)
     }
 
+    /// Holds a notification that is not with Internet Identity yet until
+    /// `due_at`, parked as a retry is, so the flush that wakes for parked
+    /// entries sends it then. One already parked until later, such as one
+    /// Internet Identity asked for later, keeps its later time, and none is
+    /// held past its expiry.
+    pub fn delay_until(&mut self, id: NotificationId, due_at: u64) {
+        let Some((slot, mut entry)) = self.entry_of(id) else {
+            return;
+        };
+        if slot.kind != keys::WAITING && slot.kind != keys::PARKED {
+            return;
+        }
+        entry.due_at = entry.due_at.max(due_at).min(entry.expires_at);
+        self.place(entry, keys::PARKED, entry.due_at);
+    }
+
     /// When the outbox next has something to do: now, where anything is
     /// waiting, or else the sooner of the soonest parked entry's turn and the
     /// soonest accepted entry's expiry, when its content goes. Nothing held, no

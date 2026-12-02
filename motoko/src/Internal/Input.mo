@@ -32,6 +32,9 @@ module {
   /// The longest Internet Identity keeps a notification.
   public let LONGEST_LIFETIME : Nat = 86_400_000_000_000;
 
+  /// The longest a notification is held before it goes out.
+  public let LONGEST_DELAY : Nat = 3_600_000_000_000;
+
   /// How deep a notification's `metadata` may nest: a value in the map is one
   /// level, and each `#Array` or `#Map` it holds adds one. Eight levels hold
   /// more structure than a service worker's data for one notification needs,
@@ -49,10 +52,12 @@ module {
   };
 
   /// A notification as it is sent: every field within its limits, its url in
-  /// the form it is stored in, and how long it lives in nanoseconds.
+  /// the form it is stored in, how long it lives and how long it is held
+  /// first, in nanoseconds.
   public type Normalized = {
     notification : Types.Notification;
     lifetime : Nat;
+    delay : Nat;
     issues : [Issue]
   };
 
@@ -89,6 +94,10 @@ module {
       case null null
     };
     let lifetime = lifetimeOf(notification.expiresIn, issues);
+    let delay = switch (notification.delay) {
+      case (?given) delayOf(given, issues);
+      case null 0
+    };
 
     {
       notification = {
@@ -98,10 +107,15 @@ module {
         key = notification.key;
         urgency = notification.urgency;
         expiresIn = ?#nanoseconds(lifetime);
+        delay = switch (notification.delay) {
+          case (?_) ?#nanoseconds(delay);
+          case null null
+        };
         funnel;
         metadata
       };
       lifetime;
+      delay;
       issues = issues.toArray()
     }
   };
@@ -380,6 +394,18 @@ module {
       return LONGEST_LIFETIME
     };
     nanoseconds
+  };
+
+  func delayOf(given : Time.Duration, issues : List.List<Issue>) : Nat {
+    let nanoseconds = Time.toNanoseconds(given);
+    if (nanoseconds <= LONGEST_DELAY) return nanoseconds;
+    issues.add({
+      kind = #delayTooLong;
+      field = "delay";
+      value = null;
+      detail = (nanoseconds / 1_000_000_000).toText() # " seconds, cut to an hour"
+    });
+    LONGEST_DELAY
   };
 
   /// `text` cut to its first `limit` characters, where it is longer. No
