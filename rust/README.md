@@ -94,12 +94,12 @@ canisters:
         notification_capacity_mb:       "1024"                          # optional
 ```
 
-| Variable | Meaning |
-| --- | --- |
-| `notification_sender` | The Internet Identity canister to send through. |
-| `notification_origin` | The frontend the notifications are for: the origin users open the app on. |
-| `notification_derivation_origin` | Optional. The derivation origin `notification_origin` signs in with, where it is not its own. |
-| `notification_capacity_mb` | Optional. The most the outbox holds, in megabytes; 1024 by default. |
+| Variable | Meaning | Why it matters |
+| --- | --- | --- |
+| `notification_sender` | The Internet Identity canister to send through. | Every notification goes out through it, and only its pulls of the content are answered. Unset: every `send` is dropped and `metrics()` reports `Sender` under `misconfigured`. Another canister: the calls fail, and each notification is tried once more and dropped. |
+| `notification_origin` | The frontend the notifications are for: the origin users open the app on. | Without a derivation origin it is also the application: Internet Identity reads its sender list there and looks for the recipients among its users. Unset: every `send` is dropped and `metrics()` reports `Origin`. Where its sender list does not name this canister, `metrics()` reports `NotAuthorizedSender` and the notifications wait in the outbox, tried again every minute until they expire. |
+| `notification_derivation_origin` | Optional. The derivation origin `notification_origin` signs in with, where it is not its own. | The frontend's sign-in code picks it, as the `derivationOrigin` it passes to Internet Identity, so the canister cannot work it out and has to be told. Unset while the frontend signs in with one: Internet Identity reads the sender list and looks for the recipients at the frontend's origin instead. Where that list names this canister, the recipients have no account there: each is answered no such recipient, tried once more and dropped. |
+| `notification_capacity_mb` | Optional. The most the outbox holds, in megabytes; 1024 by default. | The outbox is in this canister's own stable memory, in the memories given to `init`, and holds each notification until Internet Identity takes it and its content until it expires. When a new one does not fit, others are shed to make room, waiting or set aside for another attempt alike: the least urgent first, and within that the soonest to expire. One that still does not fit is dropped. |
 
 Leave `notification_derivation_origin` unset when the frontend signs in as
 itself. Set it when the frontend signs in with a `derivationOrigin`, such as one
