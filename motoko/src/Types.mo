@@ -39,8 +39,9 @@ module {
     /// `null` is `#normal`.
     urgency : ?Urgency;
     /// How long this notification is worth showing, from when it is sent.
-    /// `null`, or zero, is Internet Identity's default retention of an hour,
-    /// and more than the day it keeps one for is cut to a day.
+    /// `null` is Internet Identity's default retention of an hour. Less than
+    /// five minutes is raised to five minutes, and more than the day it keeps
+    /// one for is cut to a day.
     expiresIn : ?Time.Duration;
     /// Which funnel to count this notification in, on top of the hour it was
     /// sent in. One campaign, one kind of notification: whatever the app wants
@@ -147,8 +148,8 @@ module {
     #urlInvalid;
     /// The url was longer than 2048 characters, and was dropped.
     #urlTooLong;
-    /// `expiresIn` was zero, and the default hour was used.
-    #expiryZero;
+    /// `expiresIn` was less than five minutes, and was raised to five minutes.
+    #expiryTooSoon;
     /// `expiresIn` was more than a day, and was cut to a day.
     #expiryTooFar;
     /// The funnel was empty, longer than 64 characters, or held control

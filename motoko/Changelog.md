@@ -106,7 +106,8 @@
 * Breaking change: `Types.Notification.expiresAt`, an instant, is now
   `expiresIn`, a `Time.Duration` from `mo:core/Time` counted from when the
   notification is sent.
-  Zero is the default hour, and more than a day is cut to a day.
+  Unset is the default hour, less than five minutes is raised to five
+  minutes, and more than a day is cut to a day.
 * Metadata nested more than 8 deep is dropped on its own, and the rest of the
   notification is sent; the whole notification was dropped.
 * A notification for the anonymous principal is dropped, and counted.

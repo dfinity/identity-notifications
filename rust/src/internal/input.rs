@@ -17,6 +17,10 @@ pub const FUNNEL_LIMIT: usize = 64;
 /// notifications by the window they actually have.
 pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
+/// The shortest a notification is kept, so one asked to expire at once still
+/// has time to arrive.
+pub const SHORTEST_LIFETIME: Duration = Duration::from_secs(5 * 60);
+
 /// The longest Internet Identity keeps a notification.
 pub const LONGEST_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -336,14 +340,14 @@ fn strip_prefix_ignoring_case<'text>(text: &'text str, prefix: &str) -> Option<&
 fn lifetime(expires_in: Option<Duration>, issues: &mut Vec<Issue>) -> Duration {
     match expires_in {
         None => DEFAULT_LIFETIME,
-        Some(Duration::ZERO) => {
+        Some(duration) if duration < SHORTEST_LIFETIME => {
             issues.push(Issue {
-                kind: ErrorKind::ExpiryZero,
+                kind: ErrorKind::ExpiryTooSoon,
                 field: "expires_in",
                 value: None,
-                detail: "zero, the default hour used".into(),
+                detail: format!("{} seconds, raised to five minutes", duration.as_secs()),
             });
-            DEFAULT_LIFETIME
+            SHORTEST_LIFETIME
         }
         Some(duration) if duration > LONGEST_LIFETIME => {
             issues.push(Issue {
@@ -724,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn an_expiry_of_zero_is_the_default_and_past_a_day_is_a_day() {
+    fn an_expiry_is_kept_between_five_minutes_and_a_day() {
         let expiring = |expires_in: Option<Duration>| {
             normalized(Notification {
                 title: "x".into(),
@@ -736,8 +740,11 @@ mod tests {
         assert_eq!(expiring(None).lifetime, DEFAULT_LIFETIME);
         assert!(expiring(None).issues.is_empty());
         let zero = expiring(Some(Duration::ZERO));
-        assert_eq!(zero.lifetime, DEFAULT_LIFETIME);
-        assert_eq!(kinds(&zero), vec![ErrorKind::ExpiryZero]);
+        assert_eq!(zero.lifetime, SHORTEST_LIFETIME);
+        assert_eq!(kinds(&zero), vec![ErrorKind::ExpiryTooSoon]);
+        let soon = expiring(Some(SHORTEST_LIFETIME - Duration::from_nanos(1)));
+        assert_eq!(soon.lifetime, SHORTEST_LIFETIME);
+        assert_eq!(kinds(&soon), vec![ErrorKind::ExpiryTooSoon]);
         let far = expiring(Some(LONGEST_LIFETIME + Duration::from_nanos(1)));
         assert_eq!(far.lifetime, LONGEST_LIFETIME);
         assert_eq!(kinds(&far), vec![ErrorKind::ExpiryTooFar]);

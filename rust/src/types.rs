@@ -64,8 +64,9 @@ pub struct Notification {
     /// `None` is [`Urgency::Normal`].
     pub urgency: Option<Urgency>,
     /// How long this notification is worth showing, from when it is sent.
-    /// `None`, or zero, is Internet Identity's default retention of an hour,
-    /// and more than the day it keeps one for is cut to a day.
+    /// `None` is Internet Identity's default retention of an hour. Less than
+    /// five minutes is raised to five minutes, and more than the day it keeps
+    /// one for is cut to a day.
     pub expires_in: Option<Duration>,
     /// Which funnel to count this notification in, on top of the hour it was
     /// sent in. One campaign, one kind of notification: whatever the app wants
@@ -210,9 +211,10 @@ pub enum ErrorKind {
     /// The url was longer than 2048 characters, and was dropped.
     #[n(6)]
     UrlTooLong,
-    /// `expires_in` was zero, and the default hour was used.
+    /// `expires_in` was less than five minutes, and was raised to five
+    /// minutes.
     #[n(7)]
-    ExpiryZero,
+    ExpiryTooSoon,
     /// `expires_in` was more than a day, and was cut to a day.
     #[n(8)]
     ExpiryTooFar,

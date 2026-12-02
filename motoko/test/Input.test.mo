@@ -216,15 +216,18 @@ do {
   assert kinds(empty) == [#funnelInvalid]
 };
 
-// An expiry of zero is the default, and past a day is a day.
+// An expiry is kept between five minutes and a day.
 do {
   func expiring(expiresIn : ?Time.Duration) : Input.Normalized = Input.normalize({ plain("x") with expiresIn }, ORIGIN);
 
   assert expiring(null).lifetime == Input.DEFAULT_LIFETIME;
   assert expiring(null).issues.size() == 0;
   let zero = expiring(?#seconds 0);
-  assert zero.lifetime == Input.DEFAULT_LIFETIME;
-  assert kinds(zero) == [#expiryZero];
+  assert zero.lifetime == Input.SHORTEST_LIFETIME;
+  assert kinds(zero) == [#expiryTooSoon];
+  let soon = expiring(?#nanoseconds(Input.SHORTEST_LIFETIME - 1));
+  assert soon.lifetime == Input.SHORTEST_LIFETIME;
+  assert kinds(soon) == [#expiryTooSoon];
   let far = expiring(?#nanoseconds(Input.LONGEST_LIFETIME + 1));
   assert far.lifetime == Input.LONGEST_LIFETIME;
   assert kinds(far) == [#expiryTooFar];

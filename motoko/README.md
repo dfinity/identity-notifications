@@ -51,7 +51,7 @@ as a path such as `/chats/7`: the library joins it to `notification_origin`
 when a device pulls the content, so the app never needs its own origin. An
 absolute `https://` url is kept, for another frontend of the same derivation
 origin; any other scheme is dropped. `expiresIn` is how long the notification
-is worth showing, an hour by default and at most a day. Each field's rules are
+is worth showing: an hour by default, from five minutes to a day. Each field's rules are
 on `Types.Notification`.
 
 What was fixed, and everything that stops a notification afterwards, is an

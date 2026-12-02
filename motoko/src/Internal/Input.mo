@@ -25,6 +25,10 @@ module {
   /// expires notifications by the window they actually have.
   public let DEFAULT_LIFETIME : Nat = 3_600_000_000_000;
 
+  /// The shortest a notification is kept, so one asked to expire at once still
+  /// has time to arrive.
+  public let SHORTEST_LIFETIME : Nat = 300_000_000_000;
+
   /// The longest Internet Identity keeps a notification.
   public let LONGEST_LIFETIME : Nat = 86_400_000_000_000;
 
@@ -357,14 +361,14 @@ module {
   func lifetimeOf(expiresIn : ?Time.Duration, issues : List.List<Issue>) : Nat {
     let ?duration = expiresIn else return DEFAULT_LIFETIME;
     let nanoseconds = Time.toNanoseconds(duration);
-    if (nanoseconds == 0) {
+    if (nanoseconds < SHORTEST_LIFETIME) {
       issues.add({
-        kind = #expiryZero;
+        kind = #expiryTooSoon;
         field = "expiresIn";
         value = null;
-        detail = "zero, the default hour used"
+        detail = (nanoseconds / 1_000_000_000).toText() # " seconds, raised to five minutes"
       });
-      return DEFAULT_LIFETIME
+      return SHORTEST_LIFETIME
     };
     if (nanoseconds > LONGEST_LIFETIME) {
       issues.add({

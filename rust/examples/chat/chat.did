@@ -81,8 +81,9 @@ type ErrorKind = variant {
   ExpiredUnsent;
   // The title was longer than 128 characters, and was cut.
   TitleTooLong;
-  // `expires_in` was zero, and the default hour was used.
-  ExpiryZero;
+  // `expires_in` was less than five minutes, and was raised to five
+  // minutes.
+  ExpiryTooSoon;
   // Internet Identity answered with an internal error; the detail has its
   // message. The batch is tried again.
   InternalCanisterError;
