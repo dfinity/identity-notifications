@@ -178,7 +178,7 @@ module {
       value = ?given;
       detail = "empty, sent blank"
     });
-    cutText
+    settled(cutText, given)
   };
 
   func bodyText(given : Text, issues : List.List<Issue>) : Text {
@@ -207,7 +207,7 @@ module {
       value = ?given;
       detail = "control and bidi characters removed"
     });
-    cut(text, BODY_LIMIT, #bodyTooLong, "body", given, issues)
+    settled(cut(text, BODY_LIMIT, #bodyTooLong, "body", given, issues), given)
   };
 
   func funnelName(given : Text, issues : List.List<Issue>) : ?Text {
@@ -231,7 +231,7 @@ module {
       value = ?given;
       detail = problems.values().join("; ")
     });
-    if (text == "") null else ?text
+    if (text == "") null else ?settled(text, given)
   };
 
   /// The url as it is stored: a path on `origin`, or an absolute `https://`
@@ -313,7 +313,19 @@ module {
       });
       return null
     };
-    ?kept
+    ?settled(kept, given)
+  };
+
+  /// `built`, assembled a piece at a time, as the app's own `given` where
+  /// nothing changed, and otherwise as flat text. Concatenation makes a rope of
+  /// every piece, which the outbox would keep, holding more memory than the
+  /// UTF-8 bytes the capacity ceiling counts.
+  func settled(built : Text, given : Text) : Text {
+    if (built == given) return given;
+    switch (built.encodeUtf8().decodeUtf8()) {
+      case (?flat) flat;
+      case null built
+    }
   };
 
   /// A url's scheme and what follows its `:`: a letter and then letters,
