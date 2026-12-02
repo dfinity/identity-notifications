@@ -64,14 +64,16 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
                 match refused.get(&entry.id) {
                     None => {
                         store.record_for(&entry, Event::Accepted, 1);
+                        store.resume(entry.recipient);
                         store.settle(&entry);
                     }
                     Some(Deferred { retry_after }) => {
                         store.record_for(&entry, Event::Deferred, 1);
                         store.defer(entry, *retry_after, now);
                     }
-                    // No such recipient, or no channel: the user fixes both,
-                    // and has until the notification expires to do it.
+                    // No such recipient, or no channel: the recipient is
+                    // paused and the notification dropped. A send after the
+                    // pause tests them again.
                     Some(NoSuchRecipient) => {
                         store.record_error(
                             now,
@@ -81,7 +83,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
                                 "refused: no such recipient",
                             ),
                         );
-                        store.park(entry, now);
+                        store.refuse(entry, now);
                     }
                     Some(NoChannel) => {
                         store.record_error(
@@ -89,7 +91,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
                             ErrorKind::NoChannel,
                             Occurrence::for_recipient(entry.recipient, "refused: no channel"),
                         );
-                        store.park(entry, now);
+                        store.refuse(entry, now);
                     }
                 }
             }

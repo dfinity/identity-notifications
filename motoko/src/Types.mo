@@ -120,7 +120,10 @@ module {
     /// expired without any channel showing it.
     dropped : Nat;
     /// How often Internet Identity asked for one to come back later.
-    deferred : Nat
+    deferred : Nat;
+    /// Sends not queued because Internet Identity refused their recipient
+    /// recently: counted here and nowhere else, `queued` included.
+    paused : Nat
   };
 
   /// One hour of the delivery pipeline.
@@ -173,11 +176,11 @@ module {
     /// The recipient was the anonymous principal, and the notification was
     /// dropped.
     #anonymousRecipient;
-    /// Internet Identity knows no such recipient for this application. Tried
-    /// once more later, then dropped.
+    /// Internet Identity knows no such recipient for this application. The
+    /// notification is dropped, and the recipient paused.
     #noSuchRecipient;
-    /// The recipient has no channel to deliver to. Tried once more later, then
-    /// dropped.
+    /// The recipient has no channel to deliver to. The notification is
+    /// dropped, and the recipient paused.
     #noChannel;
     /// The call to Internet Identity failed; the detail has the reject code
     /// and message. The batch is tried again.

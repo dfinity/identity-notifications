@@ -56,6 +56,8 @@ for_each_library!(
     sends_a_held_one_now_when_resent_without_a_delay
 );
 
+for_each_library!(pauses_a_refused_recipient_until_resumed);
+
 for_each_library!(
     hands_an_error_to_the_handler_after_the_send,
     keeps_sending_and_reporting_past_a_trapping_handler
@@ -105,7 +107,8 @@ fn delivers_before_and_after_an_upgrade(library: Library) {
         status(&env, app),
         Status {
             backlog: 0,
-            misconfigured: None
+            misconfigured: None,
+            paused: 0
         }
     );
     let first = only_entry(&env, ii, &user);
@@ -231,7 +234,8 @@ fn waits_while_the_derivation_origin_does_not_list_the_app(library: Library) {
         status(&env, app),
         Status {
             backlog: 1,
-            misconfigured: Some("not_authorized_sender".into())
+            misconfigured: Some("not_authorized_sender".into()),
+            paused: 0
         }
     );
 }
@@ -408,6 +412,47 @@ fn sends_a_held_one_now_when_resent_without_a_delay(library: Library) {
     assert_eq!(status(&env, app).backlog, 0);
 }
 
+/// Internet Identity refuses a recipient with no account at the app: the
+/// notification is dropped and the recipient paused, so the next send to them
+/// is not queued, until the app resumes them.
+fn pauses_a_refused_recipient_until_resumed(library: Library) {
+    let env = env();
+    let ii = install_ii(&env);
+    let (app, web) = install_listed_app(&env, library, ii);
+    let stranger = Principal::from_slice(&[9; 29]);
+
+    send(&env, app, stranger, "first", "Hello", None);
+    let pushed = web.run_for(&env, DELIVERY_SECONDS);
+
+    assert_eq!(pushed, Vec::<String>::new());
+    assert_eq!(
+        status(&env, app),
+        Status {
+            backlog: 0,
+            misconfigured: None,
+            paused: 0
+        },
+        "refused and dropped"
+    );
+
+    send(&env, app, stranger, "second", "Again", None);
+
+    assert_eq!(
+        status(&env, app),
+        Status {
+            backlog: 0,
+            misconfigured: None,
+            paused: 1
+        },
+        "not queued while paused"
+    );
+
+    resume(&env, app, stranger);
+    send(&env, app, stranger, "third", "Once more", None);
+
+    assert_eq!(status(&env, app).backlog, 1, "queued once resumed");
+}
+
 /// How long the library's timers take to hand reports to the handler.
 const REPORT_SECONDS: u64 = 5;
 
@@ -535,7 +580,8 @@ fn motoko_upgrades_from_0_3() {
         status(&env, app),
         Status {
             backlog: 0,
-            misconfigured: None
+            misconfigured: None,
+            paused: 0
         }
     );
     send(&env, app, user.principal, "after", "After", Some("On 0.4"));

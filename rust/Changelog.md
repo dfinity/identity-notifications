@@ -2,8 +2,9 @@
 
 ## Next
 
-* Breaking change: `Memories` has a new field, `state`, a fourth memory the
-  library keeps its storage format and counters in. A canister upgrading from
+* Breaking change: `Memories` has two new fields: `state`, the memory the
+  library keeps its storage format and counters in, and `pauses`, the
+  recipients it pauses. A canister upgrading from
   0.1.x starts with an empty outbox and empty metrics: notifications still
   queued are dropped, nothing is migrated, and nothing traps. `misconfigured`
   and the learned batch limit start over on every upgrade.
@@ -121,14 +122,25 @@
   than an hour is cut to an hour, counted as `ErrorKind::DelayTooLong`. A
   resend under the same key before it goes out replaces the content and goes
   out at the earlier of the two times, so it never postpones one.
+* A recipient Internet Identity refuses, with no channel or no such recipient,
+  is paused, and that notification is dropped. A send to a paused recipient is
+  not queued, and counts only `Counts.paused`. The pause lasts ten minutes
+  after the first refusal, doubles every four days the recipient stays
+  unreachable, and reaches a day after about a month; the next send after it
+  tests the recipient again. A notification Internet Identity accepts ends the
+  pause, and so does `resume(recipient)`. Up to a million recipients are
+  paused at once; past that, the pause that ends soonest makes room.
+* A resend never moves a notification before a time Internet Identity's answer
+  set: a retry it asked for, or the minute's wait after it refused the
+  application's configuration.
 * Breaking change: `init` takes a third argument, `on_error`, a function called
   with each error from the library's own timer, never inside `send`. At most
   100 reports wait for it. `None` keeps to `metrics()`.
 
 ### Upgrading from 0.1
 
-1. Pass a fourth `MemoryId`, one nothing else in the canister uses, as
-   `Memories.state`, and `None`, or an error handler, as `init`'s third
+1. Pass two more `MemoryId`s, ones nothing else in the canister uses, as
+   `Memories.state` and `Memories.pauses`, and `None`, or an error handler, as `init`'s third
    argument.
 2. Handle `Misconfigured::NotListedFrontend` in any `match` that names every
    variant.

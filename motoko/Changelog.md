@@ -129,6 +129,18 @@
 * Breaking change: `Types.Notification` has a new field, `delay`, so every
   notification an app builds needs `delay = null` where it sets none, and
   `Types.ErrorKind` has a new case, `#delayTooLong`.
+* A recipient Internet Identity refuses, with no channel or no such recipient,
+  is paused, and that notification is dropped. A send to a paused recipient is
+  not queued, and counts only `Types.Counts.paused`. The pause lasts ten
+  minutes after the first refusal, doubles every four days the recipient stays
+  unreachable, and reaches a day after about a month; the next send after it
+  tests the recipient again. A notification Internet Identity accepts ends the
+  pause, and so does `notifications.resume(recipient)`. Up to a million
+  recipients are paused at once; past that, the pause that ends soonest makes
+  room.
+* A resend never moves a notification before a time Internet Identity's answer
+  set: a retry it asked for, or the minute's wait after it refused the
+  application's configuration.
 * Breaking change: the mixin takes a second argument, `onError`, a function
   called with each error from the library's own timer, never inside `send`. At
   most 100 reports wait for it. `null` keeps to `metrics()`.

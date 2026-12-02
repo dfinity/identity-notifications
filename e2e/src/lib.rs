@@ -281,6 +281,8 @@ pub struct Report {
 pub struct Status {
     pub backlog: u64,
     pub misconfigured: Option<String>,
+    /// Sends not queued because their recipient is paused, over every hour.
+    pub paused: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -854,6 +856,19 @@ pub fn send_held(
         (to, key, title, delay.as_secs()),
     )
     .unwrap_or_else(|reject| panic!("send_held trapped: {reject:?}"));
+}
+
+/// Ends `to`'s pause, so the next send to them is queued.
+pub fn resume(env: &PocketIc, app: CanisterId, to: Principal) {
+    let () = call_candid_as(
+        env,
+        app,
+        RawEffectivePrincipal::None,
+        Principal::anonymous(),
+        "resume",
+        (to,),
+    )
+    .unwrap_or_else(|reject| panic!("resume trapped: {reject:?}"));
 }
 
 pub fn dismiss(env: &PocketIc, app: CanisterId, to: Principal, key: &str) {

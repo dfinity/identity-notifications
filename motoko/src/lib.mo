@@ -94,6 +94,19 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
         case (#err(_)) ""
       };
       let { notification; lifetime; delay; issues } = Input.normalize(given, origin);
+      let hour = Metrics.hourOf(now);
+
+      // Internet Identity refused this recipient recently: the send is counted
+      // as paused and nothing else, until the pause ends and a send tests them
+      // again.
+      if (state.outbox.isPaused(recipient, now)) {
+        switch (notification.funnel) {
+          case (?name) state.pipeline.openFunnel(name);
+          case null {}
+        };
+        return countAsk(hour, notification.funnel, #paused)
+      };
+
       for (issue in issues.values()) {
         recordError(
           issue.kind,
@@ -109,7 +122,6 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
 
       // The app asked, so the hour and the funnel it asked in count the ask,
       // whether or not there is anything to send it through.
-      let hour = Metrics.hourOf(now);
       switch (notification.funnel) {
         case (?name) state.pipeline.openFunnel(name);
         case null {}
@@ -142,10 +154,16 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
           let keylessId = nextUnkeyedId;
           if (notification.key == null) nextUnkeyedId := Ids.keyless(keylessId +% 1);
           // A resend of one not yet with Internet Identity is due no later
-          // than it was: a delay never postpones what is already waiting.
-          let pendingDueAt = switch (notification.key) {
-            case (?key) state.outbox.pendingDueAt(Ids.keyed(recipient, key));
+          // than it was, since a delay never postpones what is already
+          // waiting, and no earlier than a time Internet Identity's answer
+          // set.
+          let pendingId = switch (notification.key) {
+            case (?key) ?Ids.keyed(recipient, key);
             case null null
+          };
+          let (pendingDueAt, iiHoldUntil) = switch pendingId {
+            case (?pending) (state.outbox.pendingDueAt(pending), state.outbox.iiHoldUntil(pending));
+            case null (null, null)
           };
           let added = state.outbox.add(
             recipient,
@@ -163,7 +181,10 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
                 recordError(#evicted, Metrics.forRecipient(entry.recipient, "evicted to make room"))
               };
               switch pendingDueAt {
-                case (?pending) state.outbox.reschedule(id, Int.min(pending, now + delay), now);
+                case (?pending) {
+                  let floor = switch iiHoldUntil { case (?hold) hold; case null 0 };
+                  state.outbox.reschedule(id, Int.max(Int.min(pending, now + delay), floor), now)
+                };
                 case null if (delay > 0) state.outbox.reschedule(id, now + delay, now)
               };
               arm<system>()
@@ -180,6 +201,17 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
     /// remembered across an upgrade.
     public func setSender(sender : ?Principal) {
       senderOverride := sender
+    };
+
+    /// Sends to `recipient` are queued again at once. A refusal from Internet
+    /// Identity, no channel or no such recipient, pauses a recipient: sends to
+    /// them are counted as `paused` and not queued, for ten minutes at first,
+    /// doubling every four days they stay unreachable, up to a day. An
+    /// accepted notification ends the pause, and so does this, for an app that
+    /// knows the recipient is back, such as when they sign in. Does nothing
+    /// for a recipient who is not paused.
+    public func resume(recipient : Principal) {
+      state.outbox.resume(recipient)
     };
 
     /// This notification no longer needs anyone's attention. One Internet

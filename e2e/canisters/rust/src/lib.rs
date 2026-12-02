@@ -29,6 +29,7 @@ struct Report {
 struct Status {
     backlog: u64,
     misconfigured: Option<String>,
+    paused: u64,
 }
 
 #[init]
@@ -50,6 +51,7 @@ fn open_notifications() {
                 content: MemoryId::new(1),
                 metrics: MemoryId::new(2),
                 state: MemoryId::new(3),
+                pauses: MemoryId::new(4),
             },
             Some(keep_report),
         )
@@ -108,6 +110,11 @@ fn send_held(to: Principal, key: String, title: String, delay_seconds: u64) {
 }
 
 #[update]
+fn resume(to: Principal) {
+    notifications::resume(to);
+}
+
+#[update]
 fn dismiss(to: Principal, key: String) {
     notifications::dismiss(to, &key);
 }
@@ -116,6 +123,11 @@ fn dismiss(to: Principal, key: String) {
 fn status() -> Status {
     let metrics = notifications::metrics();
     Status {
+        paused: metrics
+            .hours
+            .iter()
+            .map(|bucket| bucket.counts.paused)
+            .sum(),
         backlog: metrics.backlog,
         misconfigured: metrics.misconfigured.map(|since| {
             match since.why {

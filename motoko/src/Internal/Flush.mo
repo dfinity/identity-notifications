@@ -75,6 +75,7 @@ module {
           switch (refused.get(Nat64.compare, entry.id)) {
             case null {
               count(pipeline, entry, #accepted);
+              outbox.resume(entry.recipient);
               outbox.settle(entry)
             };
             case (?#Deferred { retry_after }) {
@@ -83,15 +84,16 @@ module {
               if (given == ?#dropped) onError(#expiredUnsent, Metrics.forRecipient(entry.recipient, "a retry was asked for at or past its expiry"));
               countSome(pipeline, entry, given)
             };
-            // No such recipient, or no channel: the user fixes both, and has
-            // until the notification expires to do it.
+            // No such recipient, or no channel: the recipient is paused and
+            // the notification dropped. A send after the pause tests them
+            // again.
             case (?#NoSuchRecipient) {
               onError(#noSuchRecipient, Metrics.forRecipient(entry.recipient, "refused: no such recipient"));
-              countSome(pipeline, entry, outbox.park(entry, now))
+              countSome(pipeline, entry, outbox.refuse(entry, now))
             };
             case (?#NoChannel) {
               onError(#noChannel, Metrics.forRecipient(entry.recipient, "refused: no channel"));
-              countSome(pipeline, entry, outbox.park(entry, now))
+              countSome(pipeline, entry, outbox.refuse(entry, now))
             }
           }
         }

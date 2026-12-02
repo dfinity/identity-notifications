@@ -250,6 +250,7 @@ fn open_notifications() {
                 content: MemoryId::new(11),
                 metrics: MemoryId::new(12),
                 state: MemoryId::new(13),
+                pauses: MemoryId::new(14),
             },
             None,
         )

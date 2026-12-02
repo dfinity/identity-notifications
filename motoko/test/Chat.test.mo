@@ -11,6 +11,7 @@ import Ids "../src/Internal/Ids";
 import II "../src/Internal/II";
 import Metrics "../src/Internal/Metrics";
 import Outbox "../src/Internal/Outbox";
+import Pauses "../src/Internal/Pauses";
 import Types "../src/Types";
 
 // A chat app and an Internet Identity, both fake, so scenarios can be run
@@ -58,12 +59,34 @@ func message(key : Text, urgency : ?Types.Urgency, expiresIn : ?Time.Duration) :
   metadata = null
 };
 
+/// Sends as the library does: a paused recipient is counted and not queued,
+/// and a resend is due no later than it was and no earlier than a time
+/// Internet Identity's answer set.
 func send(w : World, to : Principal, note : Types.Notification, now : Int) {
   let lifetime = switch (note.expiresIn) {
     case (?duration) Time.toNanoseconds(duration);
     case null RETENTION
   };
-  ignore w.outbox.add(to, note, 0, now + lifetime, CAPACITY, now)
+  if (w.outbox.isPaused(to, now)) return w.pipeline.record(now, #paused, 1);
+  w.pipeline.record(now, #queued, 1);
+  let pending = switch (note.key) {
+    case (?key) ?Ids.keyed(to, key);
+    case null null
+  };
+  let (pendingDueAt, iiHoldUntil) = switch pending {
+    case (?id) (w.outbox.pendingDueAt(id), w.outbox.iiHoldUntil(id));
+    case null (null, null)
+  };
+  switch (w.outbox.add(to, note, 0, now + lifetime, CAPACITY, now)) {
+    case (?{ id }) switch pendingDueAt {
+      case (?due) {
+        let floor = switch iiHoldUntil { case (?hold) hold; case null 0 };
+        w.outbox.reschedule(id, Int.max(Int.min(due, now), floor), now)
+      };
+      case null {}
+    };
+    case null {}
+  }
 };
 
 /// What `Flush.apply` reports, which these scenarios do not look at.
@@ -121,19 +144,22 @@ func totals(w : World) : {
   queued : Nat;
   accepted : Nat;
   dropped : Nat;
-  deferred : Nat
+  deferred : Nat;
+  paused : Nat
 } {
   var queued = 0;
   var accepted = 0;
   var dropped = 0;
   var deferred = 0;
+  var paused = 0;
   for (bucket in w.pipeline.snapshot().values()) {
     queued += bucket.counts.queued;
     accepted += bucket.counts.accepted;
     dropped += bucket.counts.dropped;
-    deferred += bucket.counts.deferred
+    deferred += bucket.counts.deferred;
+    paused += bucket.counts.paused
   };
-  { queued; accepted; dropped; deferred }
+  { queued; accepted; dropped; deferred; paused }
 };
 
 // A small group of active people: every message reaches everyone, in one call.
@@ -152,8 +178,8 @@ do {
 };
 
 // A large group of mostly dormant people: the first message costs a refusal
-// each, and later messages for the same conversation cost nothing, because a
-// repeated key updates the entry that is already parked.
+// each, which pauses them, and a later message within the pause is not queued
+// for them and counted as paused.
 do {
   let w = world(10_000);
   for (i in Nat.range(0, 1_000)) {
@@ -167,13 +193,18 @@ do {
   assert first.sent == 1_000;
   assert first.accepted == 50;
 
-  // Second message, same conversation, while 950 entries sit parked.
+  assert w.outbox.backlog() == 0;
+  assert totals(w).dropped == 950;
+
+  // Second message, same conversation, within the pause.
   for (i in Nat.range(0, 1_000)) {
-    send(w, user(i), message("chat-big", null, null), 2 * HOUR)
+    send(w, user(i), message("chat-big", null, null), HOUR + MINUTE)
   };
-  let second = flush(w, 2 * HOUR);
+  let second = flush(w, HOUR + MINUTE);
   assert second.sent == 50;
-  assert second.accepted == 50
+  assert second.accepted == 50;
+  assert totals(w).paused == 950;
+  assert totals(w).queued == 1_050
 };
 
 // A campaign must not starve the chat, and the chat must not starve the
@@ -226,25 +257,119 @@ do {
   assert w.outbox.backlog() == 0
 };
 
-// A notification whose second attempt also fails is dropped, once, and its
-// content goes with it.
+// A refused notification is dropped, once, and its content goes with it.
 do {
   let w = world(10);
   noChannel(w, user(0));
   send(w, user(0), message("m", null, ?#nanoseconds(HOUR)), HOUR);
 
   assert flush(w, HOUR).accepted == 0;
-  assert w.outbox.backlog() == 1;
-
-  // The second attempt falls inside the window it is for.
-  let second = flush(w, 2 * HOUR - 1);
-  assert second.sent == 1 and second.accepted == 0;
   assert w.outbox.backlog() == 0;
   switch (w.outbox.contentOf(Ids.keyed(user(0), "m"), 0)) {
     case null {};
     case (?_) assert false
   };
   assert totals(w).dropped == 1
+};
+
+// A send to a paused recipient counts paused and nothing else.
+do {
+  let w = world(10);
+  noChannel(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  ignore flush(w, HOUR);
+  let before = totals(w);
+
+  send(w, user(0), message("m", null, null), HOUR + 1);
+
+  let after = totals(w);
+  assert w.outbox.backlog() == 0;
+  assert after.paused == 1;
+  assert after.queued == before.queued and after.accepted == before.accepted;
+  assert after.dropped == before.dropped and after.deferred == before.deferred
+};
+
+// A send after the pause tests the recipient, and a refusal grows the pause
+// from the first refusal.
+do {
+  let w = world(10);
+  noChannel(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  ignore flush(w, HOUR);
+  assert w.outbox.isPaused(user(0), HOUR + Pauses.FIRST_PAUSE - 1);
+
+  let later = HOUR + Pauses.PAUSE_DOUBLING;
+  send(w, user(0), message("m", null, null), later);
+  let tested = flush(w, later);
+  assert tested.sent == 1 and tested.accepted == 0;
+  assert w.outbox.isPaused(user(0), later + 2 * Pauses.FIRST_PAUSE - 1);
+  assert not w.outbox.isPaused(user(0), later + 2 * Pauses.FIRST_PAUSE)
+};
+
+// An accepted notification ends the pause, and so does `resume`.
+do {
+  let w = world(10);
+  noChannel(w, user(0));
+  noChannel(w, user(1));
+  send(w, user(0), message("m", null, null), HOUR);
+  send(w, user(1), message("m", null, null), HOUR);
+  ignore flush(w, HOUR);
+
+  reachable(w, user(0));
+  let later = HOUR + Pauses.FIRST_PAUSE;
+  send(w, user(0), message("m", null, null), later);
+  assert flush(w, later).accepted == 1;
+  assert not w.outbox.isPaused(user(0), later + 1);
+  assert w.outbox.pauses.get(user(0)) == null;
+
+  w.outbox.resume(user(1));
+  w.outbox.resume(user(1));
+  reachable(w, user(1));
+  send(w, user(1), message("m", null, null), HOUR + 1);
+  assert flush(w, HOUR + 1).accepted == 1
+};
+
+// A resend does not move a notification before the retry time Internet
+// Identity asked for.
+do {
+  let w = world(0);
+  reachable(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  assert flush(w, HOUR).accepted == 0;
+
+  send(w, user(0), message("m", null, null), HOUR + 1);
+
+  assert w.outbox.nextDue() == ?(HOUR + MINUTE);
+  assert flush(w, HOUR + 1).sent == 0;
+  w.roomPerFlush := 10;
+  assert flush(w, HOUR + MINUTE).accepted == 1
+};
+
+// Nor before the wait after the configuration was refused.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  w.outbox.promote(HOUR);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, noErrors);
+
+  send(w, user(0), message("m", null, null), HOUR + 1);
+
+  assert w.outbox.nextDue() == ?(HOUR + Flush.MISCONFIGURED_RETRY);
+  assert flush(w, HOUR + 1).sent == 0
+};
+
+// A resend still shortens the retry after a failed call.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  w.outbox.promote(HOUR);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #callFailed("unreachable"), HOUR, noErrors);
+
+  send(w, user(0), message("m", null, null), HOUR + 1);
+
+  assert flush(w, HOUR + 1).accepted == 1
 };
 
 // Everything accepted is kept until it expires, because a pull has to find

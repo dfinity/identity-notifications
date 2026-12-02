@@ -49,6 +49,7 @@ fn open_notifications() {
                 content: MemoryId::new(11),
                 metrics: MemoryId::new(12),
                 state: MemoryId::new(13),
+                pauses: MemoryId::new(14),
             },
             None,
         )
@@ -107,13 +108,23 @@ look up an image by. It is an ICRC-3 map from text to [`Value`] (blob, text, nat
 int, array or map). Everything in it counts toward the capacity ceiling, each
 value and each map entry 8 bytes on top of what it holds.
 
-Three more calls complete the surface:
+Four more calls complete the surface:
 
 ```rust
 notifications::dismiss(recipient, &format!("chat-{from}")); // no longer needs attention
+notifications::resume(recipient);                // they are back: queue sends to them again
 notifications::metrics();                        // the pipeline, hour by hour
 notifications::recent_errors();                  // the last errors, with user data
 ```
+
+A recipient Internet Identity refuses, with no channel to wake or no account
+at the app, is paused: that notification is dropped, and a send to them is
+not queued and counted as `paused` in the metrics, and nowhere else. The
+pause lasts ten minutes after the first refusal, doubles every four days the
+recipient stays unreachable, and reaches a day after about a month. Once it
+ends, the next send goes out and tests the recipient again. A notification
+Internet Identity accepts ends the pause, and so does `resume(recipient)`, for an app
+that knows the recipient is back, such as when they sign in.
 
 Configuration is four environment variables, two of them optional:
 
@@ -175,10 +186,10 @@ exceed the time the page takes to show a message and record it read. Pick
 ## Upgrades
 
 Nothing to do beyond calling `init` again. The outbox, the content a channel
-may still pull and the hourly metrics live in the stable memories you hand
-over, so an upgrade neither serialises nor restores any of it, and `init` arms
+may still pull, the hourly metrics and the paused recipients live in the
+stable memories you hand over, so an upgrade neither serialises nor restores any of it, and `init` arms
 a flush again if anything was still waiting, since timers do not survive an
-upgrade either. The four memories are the library's alone: give it ids nothing
+upgrade either. The five memories are the library's alone: give it ids nothing
 else in the canister uses. Upgrading from 0.1.x starts the outbox and the
 metrics empty; see "Upgrading from 0.1" in the Changelog.
 

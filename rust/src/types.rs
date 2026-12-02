@@ -169,6 +169,10 @@ pub struct Counts {
     /// How often Internet Identity asked for one to come back later.
     #[n(5)]
     pub deferred: u64,
+    /// Sends not queued because Internet Identity refused their recipient
+    /// recently: counted here and nowhere else, `queued` included.
+    #[n(6)]
+    pub paused: u64,
 }
 
 /// One hour of the delivery pipeline.
@@ -243,12 +247,12 @@ pub enum ErrorKind {
     /// dropped.
     #[n(12)]
     AnonymousRecipient,
-    /// Internet Identity knows no such recipient for this application. Tried
-    /// once more later, then dropped.
+    /// Internet Identity knows no such recipient for this application. The
+    /// notification is dropped, and the recipient paused.
     #[n(13)]
     NoSuchRecipient,
-    /// The recipient has no channel to deliver to. Tried once more later,
-    /// then dropped.
+    /// The recipient has no channel to deliver to. The notification is
+    /// dropped, and the recipient paused.
     #[n(14)]
     NoChannel,
     /// The call to Internet Identity failed; the detail has the reject code

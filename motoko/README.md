@@ -74,13 +74,23 @@ look up an image by. It is an ICRC-3 map from text to `Types.Value` (blob, text,
 int, array or map). Everything in it counts toward the capacity ceiling, each
 value and each map entry 8 bytes on top of what it holds.
 
-Three more calls complete the surface:
+Four more calls complete the surface:
 
 ```motoko
 notifications.dismiss(recipient, "chat-" # sender.toText());  // no longer needed
+notifications.resume(recipient);                 // they are back: queue sends to them again
 notifications.metrics();                         // the pipeline, hour by hour
 notifications.recentErrors();                    // the last errors, with user data
 ```
+
+A recipient Internet Identity refuses, with no channel to wake or no account
+at the app, is paused: that notification is dropped, and a send to them is
+not queued and counted as `paused` in the metrics, and nowhere else. The
+pause lasts ten minutes after the first refusal, doubles every four days the
+recipient stays unreachable, and reaches a day after about a month. Once it
+ends, the next send goes out and tests the recipient again. A notification
+Internet Identity accepts ends the pause, and so does `resume(recipient)`, for an app
+that knows the recipient is back, such as when they sign in.
 
 Types come from their own module:
 
@@ -153,7 +163,8 @@ exceed the time the page takes to show a message and record it read. Pick
 ## Upgrades
 
 The state the app declares is stable: the outbox, the content a channel may
-still pull, the hourly metrics and the learned batch limit. The mixin keeps
+still pull, the paused recipients, the hourly metrics and the learned batch
+limit. The mixin keeps
 none of its own, and arms its own flush again on the way back up, since no
 Motoko timer survives an upgrade.
 

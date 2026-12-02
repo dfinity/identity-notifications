@@ -103,6 +103,7 @@ thread_local! {
 ///                 content: MemoryId::new(11),
 ///                 metrics: MemoryId::new(12),
 ///                 state: MemoryId::new(13),
+///                 pauses: MemoryId::new(14),
 ///             },
 ///             None,
 ///         )
@@ -149,6 +150,23 @@ pub fn send(recipient: Principal, notification: Notification) {
         delay,
         issues,
     } = input::normalize(notification, origin);
+
+    // Internet Identity refused this recipient recently: the send is counted
+    // as paused and nothing else, until the pause ends and a send tests them
+    // again.
+    let is_paused = with_store(|store| {
+        let is_paused = store.is_paused(recipient, now);
+        if is_paused {
+            let funnel = store.funnel_of(&notification);
+            store.record(now, Event::Paused, 1);
+            store.record_in_funnel(funnel, Event::Paused, 1);
+        }
+        is_paused
+    })
+    .unwrap_or(false);
+    if is_paused {
+        return;
+    }
 
     // The app asked, so the hour and the funnel it asked in count the ask,
     // whether or not there is anything to send it through.
@@ -223,10 +241,11 @@ pub fn send(recipient: Principal, notification: Notification) {
     let delay = u64::try_from(delay.as_nanos()).unwrap_or(u64::MAX);
     let added = with_store(|store| {
         // A resend of one not yet with Internet Identity is due no later than
-        // it was: a delay never postpones what is already waiting.
-        let pending_due_at = key
-            .as_deref()
-            .and_then(|key| store.pending_due_at(ids::keyed(recipient, key)));
+        // it was, since a delay never postpones what is already waiting, and
+        // no earlier than a time Internet Identity's answer set.
+        let pending = key.as_deref().map(|key| ids::keyed(recipient, key));
+        let pending_due_at = pending.and_then(|id| store.pending_due_at(id));
+        let ii_hold_until = pending.and_then(|id| store.ii_hold_until(id));
         let added = store.add(
             recipient,
             notification,
@@ -237,7 +256,11 @@ pub fn send(recipient: Principal, notification: Notification) {
         if let Some(id) = added {
             let due_at = now.saturating_add(delay);
             match pending_due_at {
-                Some(pending_due_at) => store.reschedule(id, pending_due_at.min(due_at), now),
+                Some(pending_due_at) => store.reschedule(
+                    id,
+                    pending_due_at.min(due_at).max(ii_hold_until.unwrap_or(0)),
+                    now,
+                ),
                 None if delay > 0 => store.reschedule(id, due_at, now),
                 None => {}
             }
@@ -286,6 +309,17 @@ pub fn forget_funnel(name: &str) {
         return;
     };
     with_store(|store| store.forget_funnel(&name));
+}
+
+/// Sends to `recipient` are queued again at once. A refusal from Internet
+/// Identity, no channel or no such recipient, pauses a recipient: sends to
+/// them are counted as [`Counts::paused`] and not queued, for ten minutes at
+/// first, doubling every four days they stay unreachable, up to a day. An
+/// accepted notification ends the pause, and so does this, for an app that
+/// knows the recipient is back, such as when they sign in. Does nothing for a
+/// recipient who is not paused.
+pub fn resume(recipient: Principal) {
+    with_store(|store| store.resume(recipient));
 }
 
 /// This notification no longer needs anyone's attention. One Internet

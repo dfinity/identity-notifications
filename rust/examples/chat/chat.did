@@ -47,6 +47,9 @@ type Counts = record {
   // refused.
   queued : nat64;
   received : nat64;
+  // Sends not queued because Internet Identity refused their recipient
+  // recently: counted here and nowhere else, `queued` included.
+  paused : nat64;
   // How often Internet Identity asked for one to come back later.
   deferred : nat64;
 };
@@ -87,8 +90,8 @@ type ErrorKind = variant {
   // The body held control characters other than line breaks, or bidi
   // overrides.
   BodyCharacters;
-  // Internet Identity knows no such recipient for this application. Tried
-  // once more later, then dropped.
+  // Internet Identity knows no such recipient for this application. The
+  // notification is dropped, and the recipient paused.
   NoSuchRecipient;
   // The title was empty after trimming, and went out blank.
   TitleEmpty;
@@ -103,8 +106,8 @@ type ErrorKind = variant {
   // The application at `notification_derivation_origin` does not list
   // `notification_origin` among its alternative origins.
   NotListedFrontend;
-  // The recipient has no channel to deliver to. Tried once more later,
-  // then dropped.
+  // The recipient has no channel to deliver to. The notification is
+  // dropped, and the recipient paused.
   NoChannel;
   // `expires_in` was more than a day, and was cut to a day.
   ExpiryTooFar;

@@ -32,6 +32,7 @@ module {
     var opened : Nat;
     var dropped : Nat;
     var deferred : Nat;
+    var paused : Nat;
     /// How often each kind of error happened in the hour. A funnel keeps none.
     var errors : [(Types.ErrorKind, Nat)]
   };
@@ -77,7 +78,8 @@ module {
     #received;
     #opened;
     #dropped;
-    #deferred
+    #deferred;
+    #paused
   };
 
   public func empty() : State = {
@@ -185,7 +187,8 @@ module {
       case (#received) counts.received += count;
       case (#opened) counts.opened += count;
       case (#dropped) counts.dropped += count;
-      case (#deferred) counts.deferred += count
+      case (#deferred) counts.deferred += count;
+      case (#paused) counts.paused += count
     }
   };
 
@@ -195,7 +198,8 @@ module {
     received = counts.received;
     opened = counts.opened;
     dropped = counts.dropped;
-    deferred = counts.deferred
+    deferred = counts.deferred;
+    paused = counts.paused
   };
 
   func hourly(self : State, hour : Time.Time) : Counts {
@@ -226,6 +230,7 @@ module {
     var opened = 0;
     var dropped = 0;
     var deferred = 0;
+    var paused = 0;
     var errors = []
   };
 

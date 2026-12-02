@@ -21,6 +21,7 @@ const MEMORY_IDS: Memories = Memories {
     content: MemoryId::new(1),
     metrics: MemoryId::new(2),
     state: MemoryId::new(3),
+    pauses: MemoryId::new(4),
 };
 const CAPACITY: u64 = 1_073_741_824;
 
@@ -72,19 +73,29 @@ impl World {
         let delay = notification
             .delay
             .map_or(0, |delay| delay.as_nanos() as u64);
-        let pending_due_at = notification.key.as_deref().and_then(|key| {
-            self.store
-                .pending_due_at(identity_notifications::internal::ids::keyed(to, key))
-        });
+        if self.store.is_paused(to, now) {
+            self.store.record(now, Event::Paused, 1);
+            return;
+        }
+        self.store.record(now, Event::Queued, 1);
+        let pending = notification
+            .key
+            .as_deref()
+            .map(|key| identity_notifications::internal::ids::keyed(to, key));
+        let pending_due_at = pending.and_then(|id| self.store.pending_due_at(id));
+        let ii_hold_until = pending.and_then(|id| self.store.ii_hold_until(id));
         let added = self
             .store
             .add(to, notification, now + lifetime, CAPACITY, now);
         if let Some(id) = added {
             match pending_due_at {
-                Some(pending_due_at) => {
-                    self.store
-                        .reschedule(id, pending_due_at.min(now + delay), now)
-                }
+                Some(pending_due_at) => self.store.reschedule(
+                    id,
+                    pending_due_at
+                        .min(now + delay)
+                        .max(ii_hold_until.unwrap_or(0)),
+                    now,
+                ),
                 None if delay > 0 => self.store.reschedule(id, now + delay, now),
                 None => {}
             }
@@ -182,7 +193,7 @@ fn a_small_group_of_active_people_is_one_batch() {
 }
 
 #[test]
-fn a_dormant_group_costs_refusals_once() {
+fn a_dormant_group_is_paused_after_one_refusal() {
     let mut world = World::new(10_000);
     for i in 0..50 {
         world.reachable(user(i));
@@ -194,13 +205,172 @@ fn a_dormant_group_costs_refusals_once() {
     let first = world.flush(HOUR);
     assert_eq!((first.sent, first.accepted), (1_000, 50));
 
-    // Second message, same conversation, while 950 entries sit parked: the
-    // repeat updates them rather than queueing another attempt.
+    assert_eq!(
+        world.store.backlog(),
+        0,
+        "the refused are dropped, not parked"
+    );
+    assert_eq!(world.dropped(), 950);
+
+    // Second message, same conversation, within the pause: the 950 refused
+    // are not queued, and counted as paused.
+    let at = HOUR + MINUTE;
     for i in 0..1_000 {
-        world.send(user(i), message("chat-big", None), 2 * HOUR);
+        world.send(user(i), message("chat-big", None), at);
     }
-    let second = world.flush(2 * HOUR);
+    let second = world.flush(at);
     assert_eq!((second.sent, second.accepted), (50, 50));
+    assert_eq!(counted(&world, |counts| counts.paused), 950);
+    assert_eq!(counted(&world, |counts| counts.queued), 1_050);
+}
+
+/// One counter, summed over every hour.
+fn counted(world: &World, counter: impl Fn(&identity_notifications::Counts) -> u64) -> u64 {
+    world
+        .store
+        .hours()
+        .iter()
+        .map(|bucket| counter(&bucket.counts))
+        .sum()
+}
+
+#[test]
+fn a_send_to_a_paused_recipient_counts_paused_and_nothing_else() {
+    let mut world = World::new(10);
+    world.no_channel(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    world.flush(HOUR);
+    let before = world.store.hours();
+
+    world.send(user(0), message("m", None), HOUR + 1);
+
+    let after = world.store.hours();
+    assert_eq!(world.store.backlog(), 0, "not queued");
+    assert_eq!(
+        after
+            .iter()
+            .map(|bucket| {
+                let mut counts = bucket.counts.clone();
+                counts.paused = 0;
+                counts
+            })
+            .collect::<Vec<_>>(),
+        before
+            .iter()
+            .map(|bucket| bucket.counts.clone())
+            .collect::<Vec<_>>(),
+        "no other counter moved"
+    );
+    assert_eq!(counted(&world, |counts| counts.paused), 1);
+}
+
+#[test]
+fn a_send_after_the_pause_tests_the_recipient_and_a_refusal_grows_it() {
+    use identity_notifications::internal::pauses::{FIRST_PAUSE_NS, PAUSE_DOUBLING_NS};
+
+    let mut world = World::new(10);
+    world.no_channel(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    world.flush(HOUR);
+    assert!(world.store.is_paused(user(0), HOUR + FIRST_PAUSE_NS - 1));
+
+    let later = HOUR + PAUSE_DOUBLING_NS;
+    world.send(user(0), message("m", None), later);
+    let flushed = world.flush(later);
+    assert_eq!(
+        (flushed.sent, flushed.accepted),
+        (1, 0),
+        "sent, and refused"
+    );
+    assert_eq!(
+        world.store.pause_of(user(0)).map(|pause| pause.ends_at),
+        Some(later + 2 * FIRST_PAUSE_NS)
+    );
+}
+
+#[test]
+fn an_accepted_notification_ends_the_pause() {
+    use identity_notifications::internal::pauses::FIRST_PAUSE_NS;
+
+    let mut world = World::new(10);
+    world.no_channel(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    world.flush(HOUR);
+
+    world.reachable(user(0));
+    let later = HOUR + FIRST_PAUSE_NS;
+    world.send(user(0), message("m", None), later);
+    assert_eq!(world.flush(later).accepted, 1);
+
+    assert_eq!(world.store.pause_of(user(0)), None);
+    assert_eq!(world.store.num_pauses(), 0);
+}
+
+#[test]
+fn resume_lets_the_next_send_through() {
+    let mut world = World::new(10);
+    world.no_channel(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    world.flush(HOUR);
+
+    world.store.resume(user(0));
+    world.store.resume(user(0));
+    world.reachable(user(0));
+    world.send(user(0), message("m", None), HOUR + 1);
+
+    assert_eq!(world.flush(HOUR + 1).accepted, 1);
+}
+
+#[test]
+fn a_resend_does_not_move_a_notification_before_iis_retry_time() {
+    let mut world = World::new(0);
+    world.reachable(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    assert_eq!(world.flush(HOUR).accepted, 0, "deferred a minute");
+
+    world.send(user(0), message("m", None), HOUR + 1);
+
+    assert_eq!(world.store.next_due(), Some(HOUR + MINUTE));
+    assert_eq!(world.flush(HOUR + 1).sent, 0, "still held");
+    world.room_per_flush = 10;
+    assert_eq!(world.flush(HOUR + MINUTE).accepted, 1);
+}
+
+#[test]
+fn a_resend_does_not_move_a_notification_before_the_misconfiguration_wait() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    world.store.promote(HOUR);
+    let batch = world.store.take(10);
+    flush::apply(&mut world.store, batch, Outcome::NotAuthorized, HOUR);
+
+    world.send(user(0), message("m", None), HOUR + 1);
+
+    assert_eq!(
+        world.store.next_due(),
+        Some(HOUR + flush::MISCONFIGURED_RETRY_NS)
+    );
+    assert_eq!(world.flush(HOUR + 1).sent, 0, "still held");
+}
+
+#[test]
+fn a_resend_still_shortens_a_retry_after_a_failed_call() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    world.store.promote(HOUR);
+    let batch = world.store.take(10);
+    flush::apply(
+        &mut world.store,
+        batch,
+        Outcome::CallFailed("unreachable".into()),
+        HOUR,
+    );
+
+    world.send(user(0), message("m", None), HOUR + 1);
+
+    assert_eq!(world.flush(HOUR + 1).accepted, 1);
 }
 
 #[test]
@@ -255,7 +425,7 @@ fn deferral_is_not_refusal() {
 }
 
 #[test]
-fn a_second_refusal_drops_the_notification_and_its_content() {
+fn a_refusal_drops_the_notification_and_its_content() {
     let mut world = World::new(10);
     world.no_channel(user(0));
 
@@ -264,12 +434,10 @@ fn a_second_refusal_drops_the_notification_and_its_content() {
     world.send(user(0), notification, HOUR);
 
     assert_eq!(world.flush(HOUR).accepted, 0);
-    assert_eq!(world.store.backlog(), 1);
-
-    let second = world.flush(2 * HOUR - 1);
-    assert_eq!((second.sent, second.accepted), (1, 0));
     assert_eq!(world.store.backlog(), 0);
     assert_eq!(world.dropped(), 1);
+    let id = identity_notifications::internal::ids::keyed(user(0), "m");
+    assert_eq!(world.store.content_of(id, HOUR), None);
 }
 
 fn held(key: &str) -> Notification {

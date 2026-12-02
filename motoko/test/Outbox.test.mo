@@ -134,7 +134,7 @@ do {
   assert batch[0].lane == 0
 };
 
-// A refusal parks the entry later in its window, and a second refusal drops
+// A failed call parks the entry later in its window, and a second one drops
 // it along with its content.
 do {
   let o = Outbox.empty();

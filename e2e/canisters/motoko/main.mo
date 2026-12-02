@@ -65,16 +65,24 @@ actor {
     )
   };
 
+  public func resume(to : Principal) : async () {
+    notifications.resume(to)
+  };
+
   public func dismiss(to : Principal, key : Text) : async () {
     notifications.dismiss(to, key)
   };
 
   public query func status() : async {
     backlog : Nat64;
-    misconfigured : ?Text
+    misconfigured : ?Text;
+    paused : Nat64
   } {
     let metrics = notifications.metrics();
+    var paused = 0;
+    for (bucket in metrics.hours.values()) paused += bucket.counts.paused;
     {
+      paused = paused.toNat64();
       backlog = metrics.backlog.toNat64();
       misconfigured = switch (metrics.misconfigured) {
         case null null;

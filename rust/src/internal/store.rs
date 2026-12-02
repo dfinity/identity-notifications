@@ -9,6 +9,7 @@
 use super::codec;
 use super::ids;
 use super::keys::{self, EntryKey};
+use super::pauses::{Pauses, MAX_PAUSES};
 use crate::types::{
     Bucket, Content, ErrorKind, ErrorSeen, Funnel, Misconfigured, MisconfiguredSince, Notification,
     NotificationId, Value,
@@ -35,9 +36,11 @@ pub struct Memories {
     /// An hour of the delivery pipeline per row, thirty days deep, and a row
     /// per funnel.
     pub metrics: MemoryId,
-    /// The storage format the other three are in, and the counters the
-    /// library keeps across upgrades.
+    /// The storage format the others are in, and the counters the library
+    /// keeps across upgrades.
     pub state: MemoryId,
+    /// The recipients Internet Identity refused, each paused for a while.
+    pub pauses: MemoryId,
 }
 
 /// The format the maps are written in. A state cell holding no format, `0`,
@@ -148,11 +151,16 @@ pub struct Entry {
     /// key, so a device woken for that one may still pull this content.
     #[n(12)]
     pub has_earlier_delivery: bool,
+    /// Parked until a time Internet Identity's answer set: a retry it asked
+    /// for, or the wait after it refused the application's configuration. A
+    /// resend does not move it earlier.
+    #[n(13)]
+    pub is_held_by_ii: bool,
 }
 
-/// When the second attempt a refusal earns is made: late enough to leave the
-/// user most of the window to sign in or turn notifications on, early enough
-/// that a five-minute notification still gets the attempt.
+/// When the second attempt after a failed call is made: late enough to leave
+/// Internet Identity most of the window to recover, early enough that a
+/// five-minute notification still gets the attempt.
 fn retry_at(now: u64, expires_at: u64) -> u64 {
     now + expires_at.saturating_sub(now) * 2 / 3
 }
@@ -203,7 +211,7 @@ enum Row {
 
 /// The most a row encodes to: an entry with every number at its widest and the
 /// longest principal, which `the_widest_row_fits_its_bound` measures.
-const ROW_MAX_BYTES: u32 = 86;
+const ROW_MAX_BYTES: u32 = 87;
 
 impl Storable for Row {
     const BOUND: Bound = Bound::Bounded {
@@ -321,6 +329,7 @@ pub struct Store {
     next_unkeyed_notification_id: u64,
     /// Errors waiting for the app's handler, oldest first.
     reports: VecDeque<ErrorSeen>,
+    pauses: Pauses,
 }
 
 /// One occurrence of an error, before it is merged into the recent ones.
@@ -353,6 +362,7 @@ pub enum Event {
     Deferred,
     Received,
     Dropped,
+    Paused,
 }
 
 impl Store {
@@ -369,7 +379,7 @@ impl Store {
         let mut state = StableCell::init(manager.get(memories.state), OutboxState::default());
         let format = state.get().storage_format_version;
 
-        let (entries, content, rows) = match format {
+        let (entries, content, rows, pauses) = match format {
             0 => {
                 state.set(OutboxState {
                     storage_format_version: STORAGE_FORMAT_VERSION,
@@ -379,12 +389,14 @@ impl Store {
                     BTreeMap::new(manager.get(memories.entries)),
                     BTreeMap::new(manager.get(memories.content)),
                     BTreeMap::new(manager.get(memories.metrics)),
+                    BTreeMap::new(manager.get(memories.pauses)),
                 )
             }
             STORAGE_FORMAT_VERSION => (
                 BTreeMap::init(manager.get(memories.entries)),
                 BTreeMap::init(manager.get(memories.content)),
                 BTreeMap::init(manager.get(memories.metrics)),
+                BTreeMap::init(manager.get(memories.pauses)),
             ),
             _ => panic!("storage format {format} is newer than this version reads"),
         };
@@ -398,6 +410,7 @@ impl Store {
             misconfigured: None,
             next_unkeyed_notification_id: ids::keyless(now),
             reports: VecDeque::new(),
+            pauses: Pauses::new(pauses, MAX_PAUSES),
         }
     }
 
@@ -498,6 +511,7 @@ impl Store {
             size,
             dismissed: false,
             has_earlier_delivery,
+            is_held_by_ii: false,
         };
         self.place(entry, keys::WAITING, entry.expires_at);
 
@@ -509,6 +523,34 @@ impl Store {
     pub fn pending_due_at(&self, id: NotificationId) -> Option<u64> {
         let (slot, entry) = self.entry_of(id)?;
         (slot.kind == keys::WAITING || slot.kind == keys::PARKED).then_some(entry.due_at)
+    }
+
+    /// The time Internet Identity's answer parked a notification until, which
+    /// a resend does not move it before.
+    pub fn ii_hold_until(&self, id: NotificationId) -> Option<u64> {
+        let (slot, entry) = self.entry_of(id)?;
+        (slot.kind == keys::PARKED && entry.is_held_by_ii).then_some(entry.due_at)
+    }
+
+    /// Whether a send to `recipient` at `now` is not queued, since Internet
+    /// Identity refused them recently.
+    pub fn is_paused(&self, recipient: Principal, now: u64) -> bool {
+        self.pauses.is_paused(recipient, now)
+    }
+
+    /// When the recipient's pause ends, ended or not.
+    pub fn pause_of(&self, recipient: Principal) -> Option<super::pauses::Pause> {
+        self.pauses.get(recipient)
+    }
+
+    /// How many recipients have a pause, ended or not.
+    pub fn num_pauses(&self) -> u64 {
+        self.pauses.num_pauses()
+    }
+
+    /// Ends the recipient's pause.
+    pub fn resume(&mut self, recipient: Principal) {
+        self.pauses.resume(recipient);
     }
 
     /// Makes a notification that is not with Internet Identity yet due at
@@ -660,8 +702,24 @@ impl Store {
         }
 
         entry.retried = true;
+        entry.is_held_by_ii = false;
         entry.due_at = retry_at(now, entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
+    }
+
+    /// Internet Identity cannot reach the recipient: they are paused, and this
+    /// notification is given up on. One the app dismissed is retired, and its
+    /// cancellation is no drop.
+    pub fn refuse(&mut self, entry: Entry, now: u64) {
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
+        self.pauses.refuse(entry.recipient, now);
+        if self.is_dismissed(entry.id) {
+            self.retire(entry.id);
+            return;
+        }
+        self.give_up(entry, None, now);
     }
 
     /// No attempt is left, or none could be made before the notification
@@ -690,7 +748,7 @@ impl Store {
     /// Internet Identity asked for this one later, or the application's
     /// configuration refused its batch. Not a refusal of the notification, so
     /// it does not spend the second attempt, and it waits until the retry
-    /// time. A retry at or past its expiry could not be made, so it is given
+    /// time, which a resend does not move earlier. A retry at or past its expiry could not be made, so it is given
     /// up on now. One the app dismissed is not tried again: Internet Identity
     /// does not have it, so it is retired.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64, now: u64) {
@@ -710,6 +768,7 @@ impl Store {
             return;
         }
         entry.due_at = retry_after;
+        entry.is_held_by_ii = true;
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
@@ -978,6 +1037,7 @@ impl Store {
             Received => counts.received += count,
             Opened => counts.opened += count,
             Dropped => counts.dropped += count,
+            Paused => counts.paused += count,
         }
 
         self.rows.insert(key, row);
@@ -1451,6 +1511,7 @@ mod tests {
             opened: 4,
             dropped: 5,
             deferred: 6,
+            paused: 7,
         }
     }
 
@@ -1546,6 +1607,7 @@ mod tests {
             size: u64::MAX,
             dismissed: true,
             has_earlier_delivery: true,
+            is_held_by_ii: true,
         });
         let widest_slot = Row::Slot(Slot {
             kind: u8::MAX,
@@ -1705,6 +1767,7 @@ mod tests {
         content: MemoryId::new(1),
         metrics: MemoryId::new(2),
         state: MemoryId::new(3),
+        pauses: MemoryId::new(4),
     };
 
     /// Off-canister, `DefaultMemoryImpl` is a plain vector, so the whole store
