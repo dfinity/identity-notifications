@@ -86,12 +86,18 @@ Set `notification_derivation_origin` only when the frontend signs in with a
 `derivationOrigin`. Notifications then go to the users of that origin, which
 must list this frontend in `/.well-known/ii-alternative-origins` and this
 canister in its sender list. Until it does, `metrics()` reports
-`NotListedFrontend` and the notifications wait in the outbox.
+`#notListedFrontend` and the notifications wait in the outbox.
 
-Changing `notification_derivation_origin`, or `notification_origin` where no
-derivation origin is set, changes every user's principal and drops what is
-queued. Switching between frontends of one derivation origin keeps every
-principal, and what is queued goes out under the new frontend.
+Internet Identity derives each user's principal from the origin the frontend
+signs in with: its `derivationOrigin`, or its own origin where it passes none.
+`notification_derivation_origin`, or `notification_origin` where no derivation
+origin is set, names that origin, so it must match the frontend's sign-in code,
+and the sign-in origin is not one to change. Moving sign-in to another
+derivation origin gives every user a new principal, and what is queued for the
+old ones is dropped. Switching between frontends of one derivation origin keeps
+every principal, and what is queued goes out under the new frontend. The
+Internet Identity specification describes this under [alternative frontend
+origins](https://docs.internetcomputer.org/references/ii-spec#alternative-frontend-origins).
 
 The app owns the library's state: `notificationState` is a stable field. An
 app with an enhanced-migration chain declares it type-only,
