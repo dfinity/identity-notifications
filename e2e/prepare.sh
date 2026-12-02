@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Puts everything the end-to-end tests run into e2e/.cache: the PocketIC
-# server, the latest Internet Identity release and both test apps.
+# server, the latest Internet Identity release and the test apps.
 set -euo pipefail
 
 POCKET_IC_SERVER_VERSION=16.1.0
@@ -51,4 +51,15 @@ echo "Building the Motoko test app"
   mops install
   # shellcheck disable=SC2046
   "$(mops toolchain bin moc)" $(mops sources) -Werror "$E2E_DIR/canisters/motoko/main.mo" -o "$CACHE/motoko_app.wasm"
+  # Drops 0.3's stable fields, which the compiler warns about once for each.
+  # shellcheck disable=SC2046
+  "$(mops toolchain bin moc)" $(mops sources) "$E2E_DIR/canisters/motoko/from03.mo" -o "$CACHE/motoko_from_03_app.wasm"
+)
+
+echo "Building the Motoko test app on the published 0.3.2"
+(
+  cd "$E2E_DIR/canisters/motoko-0.3"
+  mops install
+  # shellcheck disable=SC2046
+  "$(mops toolchain bin moc)" $(mops sources) -Werror main.mo -o "$CACHE/motoko_03_app.wasm"
 )

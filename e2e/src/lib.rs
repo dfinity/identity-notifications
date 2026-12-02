@@ -37,6 +37,11 @@ fn read_cached(name: &str) -> Vec<u8> {
 pub enum Library {
     Rust,
     Motoko,
+    /// The published Motoko 0.3.2, which kept its state as stable fields of
+    /// the actor.
+    Motoko03,
+    /// [`Library::Motoko`]'s app with the migration that drops 0.3's fields.
+    MotokoFrom03,
 }
 
 impl Library {
@@ -44,6 +49,8 @@ impl Library {
         read_cached(match self {
             Library::Rust => "rust_app.wasm",
             Library::Motoko => "motoko_app.wasm",
+            Library::Motoko03 => "motoko_03_app.wasm",
+            Library::MotokoFrom03 => "motoko_from_03_app.wasm",
         })
     }
 }
@@ -787,14 +794,16 @@ pub fn install_app(env: &PocketIc, library: Library, config: &AppConfig) -> Cani
     app
 }
 
-/// Upgrades the app to the same wasm, which has to keep its outbox and
-/// content and come back sending. A Motoko actor keeps its heap across the
-/// upgrade, which enhanced orthogonal persistence asks for explicitly.
+/// Upgrades the app to `library`'s wasm, which has to come back sending. A
+/// Motoko actor keeps its heap across the upgrade, which enhanced orthogonal
+/// persistence asks for explicitly.
 pub fn upgrade_app(env: &PocketIc, library: Library, app: CanisterId) {
     let (wasm, arg) = (library.wasm(), candid::encode_args(()).unwrap());
     match library {
         Library::Rust => env.upgrade_canister(app, wasm, arg, None),
-        Library::Motoko => env.upgrade_eop_canister(app, wasm, arg, None),
+        Library::Motoko | Library::Motoko03 | Library::MotokoFrom03 => {
+            env.upgrade_eop_canister(app, wasm, arg, None)
+        }
     }
     .unwrap_or_else(|reject| panic!("the {library:?} app trapped on upgrade: {reject:?}"));
 }

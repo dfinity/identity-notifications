@@ -371,3 +371,69 @@ fn sends_nothing_dismissed_while_held(library: Library) {
     assert_eq!(inbox(&env, ii, &user), vec![]);
     assert_eq!(status(&env, app).backlog, 0);
 }
+
+/// An app on the published Motoko 0.3.2 upgrades to the current library with
+/// `NotificationState.drop03`, which drops what 0.3 kept, and sends again.
+#[test]
+fn motoko_upgrades_from_0_3() {
+    let env = env();
+    let ii = install_ii(&env);
+    let user = sign_up(&env, ii, APP);
+    let (app, web) = install_listed_app(&env, Library::Motoko03, ii);
+
+    send(
+        &env,
+        app,
+        user.principal,
+        "before",
+        "Before",
+        Some("On 0.3"),
+    );
+    let pushed = web.run_for(&env, DELIVERY_SECONDS);
+
+    assert!(
+        pushed.iter().any(|url| url == PUSH_ENDPOINT),
+        "Internet Identity pushed to {pushed:?} for the 0.3 app"
+    );
+    let before = only_entry(&env, ii, &user);
+
+    upgrade_app(&env, Library::MotokoFrom03, app);
+
+    assert_eq!(
+        pull_as(&env, app, user.principal, before.id),
+        None,
+        "the upgrade kept what 0.3 held"
+    );
+    assert_eq!(
+        status(&env, app),
+        Status {
+            backlog: 0,
+            misconfigured: None
+        }
+    );
+    send(&env, app, user.principal, "after", "After", Some("On 0.4"));
+    let pushed = web.run_for(&env, DELIVERY_SECONDS);
+
+    assert!(
+        pushed.iter().any(|url| url == PUSH_ENDPOINT),
+        "Internet Identity pushed to {pushed:?} after the upgrade"
+    );
+    let entries = inbox(&env, ii, &user);
+    let after = entries
+        .iter()
+        .find(|entry| entry.id != before.id)
+        .unwrap_or_else(|| panic!("no entry after the upgrade in {entries:?}"));
+    assert_eq!(after.canister_id, app);
+    let content = Content {
+        title: "After".into(),
+        body: Some("On 0.4".into()),
+        url: Some(format!("{APP}/inbox")),
+        dismissed: false,
+    };
+    assert_eq!(
+        pull_through_ii(&env, ii, &user, app, after.id),
+        Some(content.clone())
+    );
+    assert_eq!(pull_as(&env, app, user.principal, after.id), Some(content));
+    assert_eq!(status(&env, app).backlog, 0);
+}

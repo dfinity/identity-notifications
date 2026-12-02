@@ -7,3 +7,4 @@
 .claude
 /e2e/target
 /e2e/.cache
+/e2e/canisters/motoko-0.3/.mops

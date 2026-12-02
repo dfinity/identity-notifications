@@ -1,0 +1,6 @@
+[dependencies]
+identity-notifications = "0.3.2"
+core = "2.6.2"
+
+[toolchain]
+moc = "2.0.0"
