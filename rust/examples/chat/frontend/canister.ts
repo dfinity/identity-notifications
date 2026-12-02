@@ -242,7 +242,7 @@ export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
     ExpiredUnseen: IDL.Null,
     ExpiredUnsent: IDL.Null,
     ExpiryTooFar: IDL.Null,
-    ExpiryZero: IDL.Null,
+    ExpiryTooSoon: IDL.Null,
     FunnelInvalid: IDL.Null,
     InternalCanisterError: IDL.Null,
     MetadataTooDeep: IDL.Null,
