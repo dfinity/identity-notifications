@@ -281,8 +281,9 @@ type Message = record {
   from : principal;
   "text" : text;
 };
-// Counts only, with no user data, so an app can expose it as it is. The
-// errors behind them are in [`crate::recent_errors`].
+// Counts, and the funnel names the app chose. Nothing a recipient wrote or
+// who they are, so an app whose funnel names are fit to publish can expose it
+// as it is. The errors behind the counts are in [`crate::recent_errors`].
 type Metrics = record {
   // What keeps notifications in the outbox now, and since when.
   misconfigured : opt MisconfiguredSince;
@@ -378,8 +379,9 @@ service : () -> {
   // somebody who is not in the channel.
   mark_read : (nat64, opt nat64) -> ();
   notification_config : () -> (NotificationConfig) query;
-  // The notification library's delivery counts, an hour per bucket. They hold
-  // no user data; the library's recent errors, which do, stay inside.
+  // The notification library's delivery counts, an hour per bucket. Beside
+  // counts they carry only funnel names, and this app names none; the
+  // library's recent errors, which hold user data, stay inside.
   notification_stats : () -> (Metrics) query;
   // Posts a message and notifies the channel's other members: at once where
   // they are not looking at it, and after [`VIEWER_DELAY`] where they are, so

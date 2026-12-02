@@ -111,7 +111,8 @@ by path.
   browser, and acted on, plus what was dropped or deferred and the backlog
   waiting to be sent, and how many errors the library counted. The
   canister's `notification_stats` returns the library's metrics as they are:
-  hourly and per-funnel counts and errors by kind, with no user data. The
+  hourly and per-funnel counts and errors by kind. Funnel names are the only
+  text in them, and this app names no funnel. The
   library's recent errors, which hold recipients and what was sent, are not
   exposed.
 

@@ -509,8 +509,9 @@ fn notification_of(posted: &Posted) -> Notification {
     }
 }
 
-/// The notification library's delivery counts, an hour per bucket. They hold
-/// no user data; the library's recent errors, which do, stay inside.
+/// The notification library's delivery counts, an hour per bucket. Beside
+/// counts they carry only funnel names, and this app names none; the
+/// library's recent errors, which hold user data, stay inside.
 #[query]
 fn notification_stats() -> Metrics {
     notifications::metrics()
