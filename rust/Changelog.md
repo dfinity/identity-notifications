@@ -111,8 +111,9 @@
   cover input `send` fixed, refusals and failed calls to Internet Identity, the
   configuration problems `misconfigured` reports, now counted once per attempt,
   and notifications lost without any channel showing them. `metrics()` holds
-  counts only, so an app can expose it as it is; `recent_errors()` holds user
-  data, and is for the app's operators alone.
+  counts and the funnel names the app chose, so an app can expose it publicly
+  once those names are fit to publish; `recent_errors()` holds user data, and is
+  for the app's operators alone.
 * A notification can be held before it goes out: `Notification::delay`, a
   `Duration` counted from the send, parks it until then, and `dismiss` deletes
   it while it is held. An app uses it to give a recipient who is looking at the

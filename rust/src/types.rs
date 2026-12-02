@@ -351,8 +351,9 @@ pub struct MisconfiguredSince {
     pub since: u64,
 }
 
-/// Counts only, with no user data, so an app can expose it as it is. The
-/// errors behind them are in [`crate::recent_errors`].
+/// Counts, and the funnel names the app chose. Nothing a recipient wrote or
+/// who they are, so an app whose funnel names are fit to publish can expose it
+/// as it is. The errors behind the counts are in [`crate::recent_errors`].
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Metrics {
     /// Up to 720 buckets, oldest first. Hours with no traffic are absent.

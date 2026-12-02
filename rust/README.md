@@ -92,7 +92,8 @@ it before it goes out, for at most an hour. Each field's rules are on
 What was fixed, and everything that stops a notification afterwards, is an
 [`ErrorKind`] counted per hour in `metrics().hours`, and `recent_errors()`
 returns the last 50 with the value that caused them. `metrics()` holds counts
-only, so an app can expose it as it is. `recent_errors()` holds user data, such
+and the funnel names the app chose, so an app can expose it publicly once
+those names are fit to publish. `recent_errors()` holds user data, such
 as the text of a message given as a title, so a method the app writes to expose
 it is for its operators alone. To hear about each error as it happens,
 pass a function as `init`'s third argument; it is called from the library's own

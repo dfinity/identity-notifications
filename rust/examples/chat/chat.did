@@ -128,8 +128,9 @@ type ErrorKind = variant {
 // What became of the notifications an app labelled with one funnel name.
 type Funnel = record { name : text; counts : Counts };
 type Message = record { at : nat64; from : principal; "text" : text };
-// Counts only, with no user data, so an app can expose it as it is. The
-// errors behind them are in [`crate::recent_errors`].
+// Counts, and the funnel names the app chose. Nothing a recipient wrote or
+// who they are, so an app whose funnel names are fit to publish can expose it
+// as it is. The errors behind the counts are in [`crate::recent_errors`].
 type Metrics = record {
   // What keeps notifications in the outbox now, and since when.
   misconfigured : opt MisconfiguredSince;

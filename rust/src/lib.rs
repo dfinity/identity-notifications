@@ -286,8 +286,8 @@ pub fn dismiss(recipient: Principal, key: &str) {
     with_store(|store| store.dismiss(recipient, key));
 }
 
-/// The delivery pipeline, hour by hour: counts only, which an app can expose
-/// as they are.
+/// The delivery pipeline, hour by hour: counts, and the funnel names the app
+/// chose. Review those names before exposing it publicly.
 pub fn metrics() -> Metrics {
     with_store(|store| Metrics {
         hours: store.hours(),

@@ -181,8 +181,8 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
       state.outbox.dismiss(recipient, key)
     };
 
-    /// The delivery pipeline, hour by hour: counts only, which an app can
-    /// expose as they are.
+    /// The delivery pipeline, hour by hour: counts, and the funnel names the
+    /// app chose. Review those names before exposing it publicly.
     public func metrics() : Types.Metrics = {
       hours = state.pipeline.snapshot();
       funnels = state.pipeline.funnels();

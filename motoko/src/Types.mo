@@ -246,8 +246,9 @@ module {
     #notListedFrontend
   };
 
-  /// Counts only, with no user data, so an app can expose it as it is. The
-  /// errors behind them are in `recentErrors()`.
+  /// Counts, and the funnel names the app chose. Nothing a recipient wrote or
+  /// who they are, so an app whose funnel names are fit to publish can expose
+  /// it as it is. The errors behind the counts are in `recentErrors()`.
   public type Metrics = {
     /// Up to 720 buckets, oldest first. Hours with no traffic are absent.
     hours : [Bucket];

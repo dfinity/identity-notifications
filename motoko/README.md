@@ -59,7 +59,8 @@ it before it goes out, for at most an hour. Each field's rules are on
 What was fixed, and everything that stops a notification afterwards, is a
 `Types.ErrorKind` counted per hour in `metrics().hours`, and `recentErrors()`
 returns the last 50 with the value that caused them. `metrics()` holds counts
-only, so an app can expose it as it is. `recentErrors()` holds user data, such
+and the funnel names the app chose, so an app can expose it publicly once
+those names are fit to publish. `recentErrors()` holds user data, such
 as the text of a message given as a title, so a method the app writes to expose
 it is for its operators alone. To hear about each error as it happens,
 pass a function as the mixin's second argument in place of `null`; it is called

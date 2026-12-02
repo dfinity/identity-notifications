@@ -16,6 +16,7 @@ notifications.send<system>(
     key = ?("chat-" # caller.toText());
     urgency = null;
     expiresIn = null;
+    delay = null;
     funnel = null;
     metadata = null;
   },
