@@ -110,7 +110,7 @@ by path.
   configured to send for and through, warns when this page or the Internet
   Identity it signs in with do not match, and shows the delivery funnel: how
   many notifications were queued, accepted by Internet Identity, shown by a
-  browser, and acted on, plus what was dropped or deferred and the backlog
+  browser, and acted on, plus what was dropped, deferred or paused and the backlog
   waiting to be sent, and how many errors the library counted. The
   canister's `notification_stats` returns the library's metrics as they are:
   hourly and per-funnel counts and errors by kind. Funnel names are the only

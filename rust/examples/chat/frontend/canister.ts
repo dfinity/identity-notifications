@@ -147,6 +147,7 @@ export interface Counts {
   opened: bigint;
   dropped: bigint;
   deferred: bigint;
+  paused: bigint;
 }
 
 export interface NotificationStats {
@@ -231,6 +232,7 @@ export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
     opened: IDL.Nat64,
     dropped: IDL.Nat64,
     deferred: IDL.Nat64,
+    paused: IDL.Nat64,
   });
   const ErrorKind = IDL.Variant({
     AnonymousRecipient: IDL.Null,

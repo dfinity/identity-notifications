@@ -30,8 +30,8 @@ mod names;
 
 type Memory = VirtualMemory<DefaultMemoryImpl>;
 
-/// The library's memories are 0 to 2 and 6. Memories 4 and 5 hold data this
-/// version does not read, so nothing here reuses them.
+/// The library's memories are 0 to 2, 6 and 11. Memories 4 and 5 hold data
+/// this version does not read, so nothing here reuses them.
 const NAMES_MEMORY: MemoryId = MemoryId::new(3);
 /// The channels, written out before an upgrade and read back after it.
 const CHANNELS_MEMORY: MemoryId = MemoryId::new(7);
@@ -161,6 +161,7 @@ fn start() {
                 content: MemoryId::new(1),
                 metrics: MemoryId::new(2),
                 state: MemoryId::new(6),
+                pauses: MemoryId::new(11),
             },
             None,
         )
@@ -201,11 +202,14 @@ fn change<T>(apply: impl FnOnce(&mut Channels, Principal, u64) -> Result<T, Refu
 
 // ===== Signing in and out =====
 
-/// Called by the page on every sign-in. The first one puts the caller in the
-/// main channel; later ones change nothing, so somebody who left it stays out.
+/// Called by the page on every sign-in. Somebody signing in can be reached
+/// again, so a pause Internet Identity's refusal put them in ends. The first
+/// one puts the caller in the main channel; later ones change nothing, so
+/// somebody who left it stays out.
 #[update]
 fn arrive() {
     let who = signed_in_caller();
+    notifications::resume(who);
     if ARRIVED.with_borrow(|arrived| arrived.contains_key(&who)) {
         return;
     }

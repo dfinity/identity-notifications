@@ -29,9 +29,10 @@ other members through Internet Identity's notifications.
 
 ## Methods
 
-- `arrive : () -> ()` is called by the page on every sign-in. The first one
-  puts the caller in the main channel; later ones change nothing, so somebody
-  who left the main channel stays out of it.
+- `arrive : () -> ()` is called by the page on every sign-in. It ends any
+  pause on notifications to the caller, which Internet Identity refusing to
+  reach them starts. The first one puts the caller in the main channel; later
+  ones change nothing, so somebody who left the main channel stays out of it.
 - `leave_all : () -> ()` takes the caller out of every channel, which is what
   stops their notifications, dismisses the ones they still had, and forgets
   their arrival, so their next `arrive` puts them in the main channel again.
@@ -98,7 +99,7 @@ name: <the writer's name, where they claimed one> }`. Every member has one notif
 - `notification_stats : () -> (Metrics) query` returns the notification
   library's metrics: the counts per hour and
   per funnel (`queued`, `accepted`, `received`, `opened`, `dropped`,
-  `deferred`), how often each kind of error happened each hour, the backlog
+  `deferred`, `paused`), how often each kind of error happened each hour, the backlog
   waiting to be accepted, and the last misconfiguration it noted, which stays
   noted after a fix. The library's recent errors, which name recipients and
   quote notifications, are not exposed.

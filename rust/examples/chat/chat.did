@@ -340,8 +340,10 @@ service : () -> {
   _internet_identity_notification_content : (nat64) -> (opt Content) query;
   _internet_identity_notification_opened : (nat64) -> ();
   _internet_identity_notification_received : (nat64) -> ();
-  // Called by the page on every sign-in. The first one puts the caller in the
-  // main channel; later ones change nothing, so somebody who left it stays out.
+  // Called by the page on every sign-in. Somebody signing in can be reached
+  // again, so a pause Internet Identity's refusal put them in ends. The first
+  // one puts the caller in the main channel; later ones change nothing, so
+  // somebody who left it stays out.
   arrive : () -> ();
   // A channel with the names of everyone in it or heard in it; none for a
   // channel that does not exist, or no longer does.

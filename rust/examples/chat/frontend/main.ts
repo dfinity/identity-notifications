@@ -1400,6 +1400,7 @@ const NOTHING: Counts = {
   opened: 0n,
   dropped: 0n,
   deferred: 0n,
+  paused: 0n,
 };
 
 const add = (into: Counts, from: Counts): Counts => ({
@@ -1409,6 +1410,7 @@ const add = (into: Counts, from: Counts): Counts => ({
   opened: into.opened + from.opened,
   dropped: into.dropped + from.dropped,
   deferred: into.deferred + from.deferred,
+  paused: into.paused + from.paused,
 });
 
 const HOUR_NS = 3_600_000_000_000n;
@@ -1534,6 +1536,7 @@ const renderStats = (
     "opened",
     "dropped",
     "deferred",
+    "paused",
   ] as const;
   const table = document.createElement("table");
   table
