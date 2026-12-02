@@ -60,7 +60,9 @@ name: <the writer's name, where they claimed one> }`. Every member has one notif
   `channel-` and the id): a newer message replaces the one before it, still
   undelivered or already shown. It is worth delivering for a day. A member
   whose page reported looking at the channel in the last 40 seconds is sent
-  it 30 seconds later, unless their `mark_read` dismissed it by then.
+  it at most 30 seconds later, unless their `mark_read` dismissed it by then:
+  a newer message replaces the content of one still held without postponing
+  it, and one sent to them while they are not looking sends it at once.
 - `mark_read : (nat64, opt nat64) -> ()` says the caller has read the
   channel up to the message with that number, or up to the newest where it
   is null. It
@@ -69,7 +71,7 @@ name: <the writer's name, where they claimed one> }`. Every member has one notif
   else came in after it. Nothing is recorded for a caller who is not in the
   channel. The page calls it while it has focus and is scrolled to the end.
 - `looking_at : (nat64) -> ()` says the caller's page shows the channel, so
-  for the next 40 seconds a message there notifies them only 30 seconds
+  for the next 40 seconds a message there notifies them at most 30 seconds
   later, unless they read it first. The page calls it every 30 seconds, and
   at once when it opens a channel or regains focus, while it is visible, has
   focus and had input in the last minute. Nothing is recorded for a caller

@@ -52,6 +52,8 @@ by path.
   of a message there with a `delay` of 30 seconds: their page marks the
   message read meanwhile, which dismisses the notification while it is held,
   so their other devices are only notified of what they did not read in time.
+  A newer message replaces a held notification's content without postponing
+  it, so a busy channel still notifies them within 30 seconds.
   The report interval trades update calls against how soon the canister knows
   someone is looking, hence the report at once on opening or focus. The
   window is that interval plus the time a call takes to land, with some

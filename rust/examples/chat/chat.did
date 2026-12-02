@@ -370,7 +370,8 @@ service : () -> {
   // The caller's page shows the channel. The page calls it every 30 seconds,
   // and at once when it opens a channel or regains focus, while it is visible,
   // focused and had input in the last minute; for [`channels::LOOKING_NS`]
-  // after, a notification of a new message there is held for [`VIEWER_DELAY`].
+  // after, a notification of a new message there is held for up to
+  // [`VIEWER_DELAY`].
   // Nothing is recorded for somebody who is not in the channel.
   looking_at : (nat64) -> ();
   // The caller has read the channel up to message `up_to`, by its number, or
