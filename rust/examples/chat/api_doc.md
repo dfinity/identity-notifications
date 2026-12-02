@@ -7,8 +7,8 @@ other members through Internet Identity's notifications.
 
 ## Calling conventions
 
-- `arrive`, `leave_all`, `create_channel`, `join`, `leave`, `send`,
-  `mark_read`, `looking_at` and `claim_name` are updates and need a signed
+- `arrive`, `resume_notifications`, `leave_all`, `create_channel`, `join`,
+  `leave`, `send`, `mark_read`, `looking_at` and `claim_name` are updates and need a signed
   caller: the anonymous principal is refused with `sign in first`. The
   queries `channels`, `channel`, `notification_stats`, `notification_config`
   and `get_api_doc` take any caller; `channels` and `channel` answer the
@@ -33,6 +33,9 @@ other members through Internet Identity's notifications.
   pause on notifications to the caller, which Internet Identity refusing to
   reach them starts. The first one puts the caller in the main channel; later
   ones change nothing, so somebody who left the main channel stays out of it.
+- `resume_notifications : () -> ()` ends any pause on notifications to the
+  caller. The page calls it once it has turned notifications on, by consent
+  or by subscribing this browser.
 - `leave_all : () -> ()` takes the caller out of every channel, which is what
   stops their notifications, dismisses the ones they still had, and forgets
   their arrival, so their next `arrive` puts them in the main channel again.
@@ -101,7 +104,7 @@ name: <the writer's name, where they claimed one> }`. Every member has one notif
   per funnel (`queued`, `accepted`, `received`, `opened`, `dropped`,
   `deferred`, `paused`), how often each kind of error happened each hour, the backlog
   waiting to be accepted, and the last misconfiguration it noted, which stays
-  noted after a fix. The library's recent errors, which name recipients and
+  noted after a fix until Internet Identity accepts a notification. The library's recent errors, which name recipients and
   quote notifications, are not exposed.
 - `notification_config : () -> (NotificationConfig) query` returns the origin
   notifications are sent for and the Internet Identity canister they go

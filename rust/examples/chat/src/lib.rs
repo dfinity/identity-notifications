@@ -217,6 +217,14 @@ fn arrive() {
     ARRIVED.with_borrow_mut(|arrived| arrived.insert(who, time()));
 }
 
+/// Called by the page once it has turned notifications on for the caller:
+/// they can be reached again, so a pause Internet Identity's refusal put them
+/// in ends.
+#[update]
+fn resume_notifications() {
+    notifications::resume(signed_in_caller());
+}
+
 /// Takes the caller out of every channel, which is what stops their
 /// notifications, and forgets their arrival, so their next sign-in is a first
 /// one again.
@@ -524,8 +532,9 @@ fn notification_stats() -> Metrics {
 
 /// What the notification library is configured with, read from the canister's
 /// environment as the library reads it. The library notes a misconfiguration
-/// when a send hits one and never takes the note back, so this is what says
-/// whether one still stands.
+/// when a send hits one, and clears the note only once Internet Identity
+/// accepts a notification, so the note outlasts a fix until then; this is
+/// what says whether one still stands.
 #[derive(Clone, Debug, CandidType, Deserialize)]
 pub struct NotificationConfig {
     /// `notification_origin`, where it is set and not empty.

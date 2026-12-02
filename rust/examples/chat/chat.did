@@ -308,8 +308,9 @@ type Misconfigured = variant {
 type MisconfiguredSince = record { why : Misconfigured; since : nat64 };
 // What the notification library is configured with, read from the canister's
 // environment as the library reads it. The library notes a misconfiguration
-// when a send hits one and never takes the note back, so this is what says
-// whether one still stands.
+// when a send hits one, and clears the note only once Internet Identity
+// accepts a notification, so the note outlasts a fix until then; this is
+// what says whether one still stands.
 type NotificationConfig = record {
   // `notification_origin`, where it is set and not empty.
   origin : opt text;
@@ -386,6 +387,10 @@ service : () -> {
   // counts they carry only funnel names, and this app names none; the
   // library's recent errors, which hold user data, stay inside.
   notification_stats : () -> (Metrics) query;
+  // Called by the page once it has turned notifications on for the caller:
+  // they can be reached again, so a pause Internet Identity's refusal put them
+  // in ends.
+  resume_notifications : () -> ();
   // Posts a message and notifies the channel's other members: at once where
   // they are not looking at it, and after [`VIEWER_DELAY`] where they are, so
   // their page can mark it read and dismiss the notification first.

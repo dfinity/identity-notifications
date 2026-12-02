@@ -2047,6 +2047,15 @@ const readNotify = async (): Promise<NotifyView> => {
   return { show: "switch", on: status === "subscribed" };
 };
 
+/**
+ * Tells the canister notifications are on for this user, which ends a pause
+ * Internet Identity's refusal put them in.
+ */
+const resumeNotifications = () =>
+  write()
+    .then((chat) => chat.resume_notifications())
+    .catch(() => undefined);
+
 /** Reads what the settings show, and redraws them and the banner. */
 const refreshDevice = async () => {
   try {
@@ -2058,6 +2067,7 @@ const refreshDevice = async () => {
       Notification.permission === "granted"
     ) {
       await client.subscribeToNotifications();
+      await resumeNotifications();
       notify = await readNotify();
     }
   } catch (error) {
@@ -2152,9 +2162,11 @@ const setUp = () => {
     switch (step) {
       case "consent":
         await client.requestNotificationConsent();
+        await resumeNotifications();
         return;
       case "subscribe":
         await client.subscribeToNotifications();
+        await resumeNotifications();
         return;
       case "link":
         await client.requestSameDeviceLink();
@@ -2174,11 +2186,17 @@ notifyToggle.addEventListener("click", () => {
       case "switch":
         // This app on this device only.
         if (from.on) await client.unsubscribeFromNotifications();
-        else await client.subscribeToNotifications();
+        else {
+          await client.subscribeToNotifications();
+          await resumeNotifications();
+        }
         return;
       case "account":
         if (from.on) await client.revokeNotificationConsent();
-        else await client.requestNotificationConsent();
+        else {
+          await client.requestNotificationConsent();
+          await resumeNotifications();
+        }
         return;
       case "setup":
       case "blocked":

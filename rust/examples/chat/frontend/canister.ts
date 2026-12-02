@@ -171,6 +171,8 @@ export interface NotificationConfig {
 export interface ChatService {
   /** On every sign-in: the first one joins the main channel. */
   arrive: () => Promise<void>;
+  /** Once notifications are turned on: the caller can be reached again. */
+  resume_notifications: () => Promise<void>;
   /** Leaves every channel, on sign-out. */
   leave_all: () => Promise<void>;
   /** Returns the new channel's id. */
@@ -286,6 +288,7 @@ export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
   });
   return IDL.Service({
     arrive: IDL.Func([], [], []),
+    resume_notifications: IDL.Func([], [], []),
     leave_all: IDL.Func([], [], []),
     create_channel: IDL.Func([IDL.Text], [IDL.Nat64], []),
     join: IDL.Func([IDL.Nat64], [], []),

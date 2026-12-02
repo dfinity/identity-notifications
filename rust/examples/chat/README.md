@@ -163,7 +163,7 @@ icp canister call notification_chat get_api_doc '()' -e ic
 | `api_doc.md`      | What `get_api_doc` returns: the interface's semantics, for an agent.             |
 | `chat.did`        | The Candid interface, exported from the code (`BLESS=1 cargo test` rewrites it). |
 | `frontend/`       | The page, its script, its service worker (`sw.ts`), a stylesheet.                |
-| `vendor/`         | The `@icp-sdk/auth` build the page signs in with, as a tarball.                  |
+| `vendor/`         | The `@icp-sdk/auth` build the page signs in with, as a tarball; see below.       |
 | `build.sh`        | Builds the frontend into `dist/`, then the canister into `chat.wasm`.            |
 
 ## Building
@@ -178,6 +178,24 @@ Requirements: the Rust toolchain, [`ic-wasm`](https://github.com/dfinity/ic-wasm
 The canister embeds `dist/` at compile time, so the frontend has to be built
 before any `cargo` command that compiles it, `cargo test -p chat-example`
 included. CI does the same.
+
+The page uses an unreleased `@icp-sdk/auth`, vendored as
+`vendor/icp-sdk-auth-11.2.1.tgz` and named by `package.json` and
+`package-lock.json`. It is built from
+[dfinity/icp-js-auth](https://github.com/dfinity/icp-js-auth) at commit
+`d0bc33fd8f249954b67b4b6ac1f8f40865d89e27`:
+
+```bash
+git checkout d0bc33fd8f249954b67b4b6ac1f8f40865d89e27   # in icp-js-auth
+pnpm install
+pnpm build
+pnpm pack               # writes icp-sdk-auth-11.2.1.tgz
+cp icp-sdk-auth-11.2.1.tgz <this directory>/vendor/
+npm install             # here: records the tarball's integrity
+```
+
+Once that version is published, the dependency names it from npm and the
+tarball goes.
 
 Checks, from here:
 
@@ -218,17 +236,20 @@ in at mainnet's (`https://id.ai/authorize`, `rdmx6-jaaaa-aaaaa-aaadq-cai`).
 A change to the variables reaches the page with the next upgrade, or within
 the hour when the settings change on their own.
 
-So a first deployment to mainnet (`-e ic`) is two deploys:
+The checked-in `icp.yaml` sets `notification_origin` to the deployed app's
+origin, which a deployment of your own is not. Empty it before the first
+deploy, so that a first deployment to mainnet (`-e ic`) is two deploys:
 
 ```bash
+# set notification_origin to "" in icp.yaml
 icp deploy -e ic        # creates the canister; nothing is sent yet
 icp canister status notification_chat -e ic --id-only
 # put https://<id>.icp.net into notification_origin in icp.yaml
 icp deploy -e ic
 ```
 
-Until the origin is set, the stats panel says so and every notification is
-dropped. The canister serves `/.well-known/ii-notification-senders` naming
+Until the origin is set, the stats panel says "No origin set, so nothing is
+sent", and every send is counted and dropped. The canister serves `/.well-known/ii-notification-senders` naming
 itself, which is how Internet Identity learns it may send for that origin.
 
 ### Pointing at another Internet Identity
