@@ -818,6 +818,27 @@ pub fn send(
     .unwrap_or_else(|reject| panic!("send trapped: {reject:?}"));
 }
 
+/// Sends `to` a notification without a body, held `delay` before it goes
+/// out.
+pub fn send_held(
+    env: &PocketIc,
+    app: CanisterId,
+    to: Principal,
+    key: &str,
+    title: &str,
+    delay: Duration,
+) {
+    let () = call_candid_as(
+        env,
+        app,
+        RawEffectivePrincipal::None,
+        Principal::anonymous(),
+        "send_held",
+        (to, key, title, delay.as_secs()),
+    )
+    .unwrap_or_else(|reject| panic!("send_held trapped: {reject:?}"));
+}
+
 pub fn dismiss(env: &PocketIc, app: CanisterId, to: Principal, key: &str) {
     let () = call_candid_as(
         env,

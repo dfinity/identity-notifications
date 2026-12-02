@@ -9,6 +9,7 @@ use ic_stable_structures::DefaultMemoryImpl;
 use identity_notifications as notifications;
 use notifications::{Memories, Misconfigured, Notification};
 use std::cell::RefCell;
+use std::time::Duration;
 
 notifications::endpoints!();
 
@@ -57,6 +58,20 @@ fn send(to: Principal, key: String, title: String, body: Option<String>) {
             body,
             url: Some("/inbox".into()),
             key: Some(key),
+            ..Default::default()
+        },
+    );
+}
+
+#[update]
+fn send_held(to: Principal, key: String, title: String, delay_seconds: u64) {
+    notifications::send(
+        to,
+        Notification {
+            title,
+            url: Some("/inbox".into()),
+            key: Some(key),
+            delay: Some(Duration::from_secs(delay_seconds)),
             ..Default::default()
         },
     );

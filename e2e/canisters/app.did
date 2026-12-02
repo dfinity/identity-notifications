@@ -27,6 +27,8 @@ type Status = record {
 service : {
   // Sends `to` a notification with this key, title and body, linking to /inbox.
   send : (to : principal, key : text, title : text, body : opt text) -> ();
+  // As `send` without a body, held `delay_seconds` before it goes out.
+  send_held : (to : principal, key : text, title : text, delay_seconds : nat64) -> ();
   dismiss : (to : principal, key : text) -> ();
   status : () -> (Status) query;
   _internet_identity_notification_content : (nat64) -> (opt Content) query;

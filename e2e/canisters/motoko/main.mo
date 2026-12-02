@@ -1,4 +1,5 @@
 import Nat "mo:core/Nat";
+import Nat64 "mo:core/Nat64";
 import Notifications "../../../motoko/src/lib";
 import NotificationState "../../../motoko/src/State";
 
@@ -21,6 +22,23 @@ actor {
         urgency = null;
         expiresIn = null;
         delay = null;
+        funnel = null;
+        metadata = null
+      }
+    )
+  };
+
+  public func send_held(to : Principal, key : Text, title : Text, delaySeconds : Nat64) : async () {
+    notifications.send<system>(
+      to,
+      {
+        title;
+        body = null;
+        url = ?"/inbox";
+        key = ?key;
+        urgency = null;
+        expiresIn = null;
+        delay = ?#seconds(delaySeconds.toNat());
         funnel = null;
         metadata = null
       }

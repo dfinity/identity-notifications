@@ -5,6 +5,7 @@
 use candid::Principal;
 use identity_notifications_e2e::*;
 use pocket_ic::PocketIc;
+use std::time::Duration;
 
 /// An app that is its own sign-in origin.
 const APP: &str = "https://app.example.com";
@@ -47,6 +48,11 @@ for_each_library!(
 for_each_library!(
     sends_nothing_once_dismissed,
     marks_delivered_content_dismissed
+);
+
+for_each_library!(
+    delivers_once_the_delay_is_over,
+    sends_nothing_dismissed_while_held
 );
 
 /// The inbox entries the browser has, oldest first.
@@ -287,4 +293,81 @@ fn marks_delivered_content_dismissed(library: Library) {
             dismissed: true,
         })
     );
+}
+
+/// How long the held sends wait before they go out.
+const DELAY: Duration = Duration::from_secs(30);
+
+/// An app sending through Internet Identity at [`APP`], and the web that
+/// lists it as a sender there.
+fn install_listed_app(env: &PocketIc, library: Library, ii: Principal) -> (Principal, Web) {
+    let app = install_app(
+        env,
+        library,
+        &AppConfig {
+            sender: ii,
+            origin: APP,
+            derivation_origin: None,
+        },
+    );
+    let web = Web {
+        sender_lists: vec![(APP.into(), vec![app])],
+        ..Web::default()
+    };
+    (app, web)
+}
+
+/// A held notification stays in the outbox until its delay is over, then goes
+/// out like any other.
+fn delivers_once_the_delay_is_over(library: Library) {
+    let env = env();
+    let ii = install_ii(&env);
+    let user = sign_up(&env, ii, APP);
+    let (app, web) = install_listed_app(&env, library, ii);
+
+    send_held(&env, app, user.principal, "held", "Held", DELAY);
+    let pushed = web.run_for(&env, DELAY.as_secs() - 5);
+
+    assert_eq!(
+        pushed,
+        Vec::<String>::new(),
+        "pushed before the delay was over"
+    );
+    assert_eq!(inbox(&env, ii, &user), vec![]);
+
+    let pushed = web.run_for(&env, DELIVERY_SECONDS);
+
+    assert!(
+        pushed.iter().any(|url| url == PUSH_ENDPOINT),
+        "Internet Identity pushed to {pushed:?}"
+    );
+    let entry = only_entry(&env, ii, &user);
+    assert_eq!(
+        pull_through_ii(&env, ii, &user, app, entry.id),
+        Some(Content {
+            title: "Held".into(),
+            body: None,
+            url: Some(format!("{APP}/inbox")),
+            dismissed: false,
+        })
+    );
+    assert_eq!(status(&env, app).backlog, 0);
+}
+
+/// Dismissed while its delay runs, a held notification never reaches Internet
+/// Identity.
+fn sends_nothing_dismissed_while_held(library: Library) {
+    let env = env();
+    let ii = install_ii(&env);
+    let user = sign_up(&env, ii, APP);
+    let (app, web) = install_listed_app(&env, library, ii);
+
+    send_held(&env, app, user.principal, "held", "Held", DELAY);
+    let pushed = web.run_for(&env, DELAY.as_secs() / 2);
+    dismiss(&env, app, user.principal, "held");
+    let pushed = [pushed, web.run_for(&env, DELIVERY_SECONDS)].concat();
+
+    assert_eq!(pushed, Vec::<String>::new());
+    assert_eq!(inbox(&env, ii, &user), vec![]);
+    assert_eq!(status(&env, app).backlog, 0);
 }
