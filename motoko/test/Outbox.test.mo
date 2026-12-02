@@ -1,4 +1,6 @@
 import Array "mo:core/Array";
+import Int "mo:core/Int";
+import Ids "../src/Internal/Ids";
 import List "mo:core/List";
 import Map "mo:core/Map";
 import Nat64 "mo:core/Nat64";
@@ -945,40 +947,72 @@ do {
   assert o.nextDue() == ?0
 };
 
+/// Sends as the library does: a resend of one not yet with Internet Identity
+/// is due no later than it was, and a delay never postpones it.
+func sendHeld(o : Outbox.State, title : Text, delay : Nat, now : Int) : Nat64 {
+  let pending = o.pendingDueAt(Ids.keyed(alice, "k"));
+  let added = id(addId(o, alice, note(title, ?"k", null), 0, HOUR, 1_000_000, now));
+  switch pending {
+    case (?pendingDueAt) o.reschedule(added, Int.min(pendingDueAt, now + delay), now);
+    case null if (delay > 0) o.reschedule(added, now + delay, now)
+  };
+  added
+};
+
+let SECOND = 1_000_000_000;
+
 // A delayed notification is held until its time, then goes out.
 do {
   let o = Outbox.empty();
-  let delay = 30_000_000_000;
-  let held = id(addId(o, alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
-  o.delayUntil(held, delay);
+  ignore sendHeld(o, "one", 30 * SECOND, 0);
 
-  assert o.nextDue() == ?delay;
-  o.promote(delay - 1);
+  assert o.nextDue() == ?(30 * SECOND);
+  o.promote(30 * SECOND - 1);
   assert o.take(10).size() == 0;
-  o.promote(delay);
+  o.promote(30 * SECOND);
   assert o.take(10).size() == 1
 };
 
-// A resend while one is held holds it for the new delay.
+// A resend without a delay sends a held one now, with the new content.
 do {
   let o = Outbox.empty();
-  let delay = 30_000_000_000;
-  let held = id(addId(o, alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
-  o.delayUntil(held, delay);
-  ignore addId(o, alice, note("two", ?"k", null), 0, HOUR, 1_000_000, 20_000_000_000);
-  o.delayUntil(held, 20_000_000_000 + delay);
+  let held = sendHeld(o, "one", 30 * SECOND, 0);
+  ignore sendHeld(o, "two", 0, SECOND);
 
-  o.promote(delay);
-  assert o.take(10).size() == 0;
-  o.promote(20_000_000_000 + delay);
+  assert o.nextDue() == ?0;
+  assert o.take(10).size() == 1;
+  switch (o.contentOf(held, SECOND)) {
+    case (?content) assert content.title == "two";
+    case null assert false
+  }
+};
+
+// A resend with a shorter delay sends a held one sooner.
+do {
+  let o = Outbox.empty();
+  ignore sendHeld(o, "one", 30 * SECOND, 0);
+  ignore sendHeld(o, "two", 5 * SECOND, SECOND);
+
+  assert o.nextDue() == ?(6 * SECOND);
+  o.promote(6 * SECOND);
+  assert o.take(10).size() == 1
+};
+
+// A resend with a longer delay does not postpone a held one.
+do {
+  let o = Outbox.empty();
+  ignore sendHeld(o, "one", 30 * SECOND, 0);
+  ignore sendHeld(o, "two", 30 * SECOND, 20 * SECOND);
+
+  assert o.nextDue() == ?(30 * SECOND);
+  o.promote(30 * SECOND);
   assert o.take(10).size() == 1
 };
 
 // Dismissing a held notification deletes it, entry and content.
 do {
   let o = Outbox.empty();
-  let held = id(addId(o, alice, note("one", ?"k", null), 0, HOUR, 1_000_000, 0));
-  o.delayUntil(held, 30_000_000_000);
+  let held = sendHeld(o, "one", 30 * SECOND, 0);
 
   o.dismiss(alice, "k");
 

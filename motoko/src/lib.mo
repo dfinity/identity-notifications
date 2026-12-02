@@ -141,6 +141,12 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
           countExpiredUnseen(state.outbox.sweep(now));
           let keylessId = nextUnkeyedId;
           if (notification.key == null) nextUnkeyedId := Ids.keyless(keylessId +% 1);
+          // A resend of one not yet with Internet Identity is due no later
+          // than it was: a delay never postpones what is already waiting.
+          let pendingDueAt = switch (notification.key) {
+            case (?key) state.outbox.pendingDueAt(Ids.keyed(recipient, key));
+            case null null
+          };
           let added = state.outbox.add(
             recipient,
             notification,
@@ -156,7 +162,10 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
                 Flush.count(state.pipeline, entry, #dropped);
                 recordError(#evicted, Metrics.forRecipient(entry.recipient, "evicted to make room"))
               };
-              if (delay > 0) state.outbox.delayUntil(id, now + delay);
+              switch pendingDueAt {
+                case (?pending) state.outbox.reschedule(id, Int.min(pending, now + delay), now);
+                case null if (delay > 0) state.outbox.reschedule(id, now + delay, now)
+              };
               arm<system>()
             }
           }

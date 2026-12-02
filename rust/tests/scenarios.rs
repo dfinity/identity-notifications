@@ -72,11 +72,22 @@ impl World {
         let delay = notification
             .delay
             .map_or(0, |delay| delay.as_nanos() as u64);
+        let pending_due_at = notification.key.as_deref().and_then(|key| {
+            self.store
+                .pending_due_at(identity_notifications::internal::ids::keyed(to, key))
+        });
         let added = self
             .store
             .add(to, notification, now + lifetime, CAPACITY, now);
-        if let Some(id) = added.filter(|_| delay > 0) {
-            self.store.delay_until(id, now + delay);
+        if let Some(id) = added {
+            match pending_due_at {
+                Some(pending_due_at) => {
+                    self.store
+                        .reschedule(id, pending_due_at.min(now + delay), now)
+                }
+                None if delay > 0 => self.store.reschedule(id, now + delay, now),
+                None => {}
+            }
         }
     }
 
@@ -301,17 +312,59 @@ fn a_held_notification_is_deleted_by_dismiss() {
     assert_eq!(world.dropped(), 0);
 }
 
+fn held_for(key: &str, seconds: u64) -> Notification {
+    Notification {
+        delay: Some(Duration::from_secs(seconds)),
+        ..message(key, None)
+    }
+}
+
 #[test]
-fn a_resend_while_held_holds_it_for_the_new_delay() {
+fn a_resend_without_a_delay_sends_a_held_one_now() {
     let mut world = World::new(10);
     world.reachable(user(0));
-    let delay = 30_000_000_000;
 
     world.send(user(0), held("chat-room"), HOUR);
-    world.send(user(0), held("chat-room"), HOUR + 20_000_000_000);
+    world.send(user(0), message("chat-room", None), HOUR + 1);
 
-    assert_eq!(world.flush(HOUR + delay).sent, 0, "held for the second");
-    let flushed = world.flush(HOUR + 20_000_000_000 + delay);
+    let flushed = world.flush(HOUR + 1);
+    assert_eq!((flushed.sent, flushed.accepted), (1, 1));
+    let id = identity_notifications::internal::ids::keyed(user(0), "chat-room");
+    assert_eq!(
+        world
+            .store
+            .content_of(id, HOUR + 1)
+            .map(|content| content.body),
+        Some(Some("hello".to_string()))
+    );
+}
+
+#[test]
+fn a_resend_with_a_shorter_delay_sends_a_held_one_sooner() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let second = 1_000_000_000;
+
+    world.send(user(0), held_for("chat-room", 30), HOUR);
+    world.send(user(0), held_for("chat-room", 5), HOUR + second);
+
+    assert_eq!(world.store.next_due(), Some(HOUR + 6 * second));
+    assert_eq!(world.flush(HOUR + 6 * second - 1).sent, 0, "still held");
+    let flushed = world.flush(HOUR + 6 * second);
+    assert_eq!((flushed.sent, flushed.accepted), (1, 1));
+}
+
+#[test]
+fn a_resend_with_a_longer_delay_does_not_postpone_a_held_one() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let second = 1_000_000_000;
+
+    world.send(user(0), held_for("chat-room", 30), HOUR);
+    world.send(user(0), held_for("chat-room", 30), HOUR + 20 * second);
+
+    assert_eq!(world.store.next_due(), Some(HOUR + 30 * second));
+    let flushed = world.flush(HOUR + 30 * second);
     assert_eq!((flushed.sent, flushed.accepted), (1, 1));
 }
 

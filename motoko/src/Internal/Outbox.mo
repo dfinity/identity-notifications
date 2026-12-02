@@ -293,15 +293,23 @@ module {
     place(self, entry, #waiting, now)
   };
 
-  /// Holds a notification that is not with Internet Identity yet until
-  /// `dueAt`, parked as a retry is, so the flush that wakes for parked entries
-  /// sends it then. One already parked until later, such as one Internet
-  /// Identity asked for later, keeps its later time, and none is held past its
-  /// expiry.
-  public func delayUntil(self : State, id : Nat64, dueAt : Time.Time) {
+  /// When a notification that is not with Internet Identity yet is due to
+  /// go: a time already passed for one waiting, its turn for one parked.
+  public func pendingDueAt(self : State, id : Nat64) : ?Time.Time {
+    let ?entry = self.entries.get(Nat64.compare, id) else return null;
+    if (isOutWithBatch(self, id) or not queued(entry.stage)) return null;
+    ?entry.dueAt
+  };
+
+  /// Makes a notification that is not with Internet Identity yet due at
+  /// `dueAt`, and no later than its expiry: waiting where that is not after
+  /// `now`, else parked as a retry is, so the flush that wakes for parked
+  /// entries sends it then.
+  public func reschedule(self : State, id : Nat64, dueAt : Time.Time, now : Time.Time) {
     let ?entry = self.entries.get(Nat64.compare, id) else return;
     if (isOutWithBatch(self, id) or not queued(entry.stage)) return;
-    place(self, entry, #parked, Int.min(Int.max(entry.dueAt, dueAt), entry.expiresAt))
+    let at = Int.min(dueAt, entry.expiresAt);
+    if (at <= now) place(self, entry, #waiting, at) else place(self, entry, #parked, at)
   };
 
   /// Returns parked entries to their lanes once they are due.

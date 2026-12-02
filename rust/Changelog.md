@@ -118,7 +118,9 @@
   `Duration` counted from the send, parks it until then, and `dismiss` deletes
   it while it is held. An app uses it to give a recipient who is looking at the
   app time to read a message before their other devices are notified. More
-  than an hour is cut to an hour, counted as `ErrorKind::DelayTooLong`.
+  than an hour is cut to an hour, counted as `ErrorKind::DelayTooLong`. A
+  resend under the same key before it goes out replaces the content and goes
+  out at the earlier of the two times, so it never postpones one.
 * Breaking change: `init` takes a third argument, `on_error`, a function called
   with each error from the library's own timer, never inside `send`. At most
   100 reports wait for it. `None` keeps to `metrics()`.

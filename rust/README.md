@@ -86,7 +86,8 @@ when a device pulls the content, so the app never needs its own origin. An
 absolute `https://` url is kept, for another frontend of the same derivation
 origin; any other scheme is dropped. `expires_in` is how long the notification
 is worth showing: an hour by default, from five minutes to a day. `delay` holds
-it before it goes out, for at most an hour. Each field's rules are on
+it before it goes out, for at most an hour; sending again with the same key
+never postpones one already waiting, and without a delay sends it now. Each field's rules are on
 [`Notification`].
 
 What was fixed, and everything that stops a notification afterwards, is an

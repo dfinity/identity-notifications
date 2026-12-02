@@ -44,6 +44,7 @@ use ic_stable_structures::memory_manager::MemoryManager;
 use ic_stable_structures::DefaultMemoryImpl;
 use internal::config::{self, Config};
 use internal::flush::{self, Outcome};
+use internal::ids;
 use internal::ii;
 use internal::input::{self, Normalized};
 pub use internal::store::Memories;
@@ -221,6 +222,11 @@ pub fn send(recipient: Principal, notification: Notification) {
     let lifetime = u64::try_from(lifetime.as_nanos()).unwrap_or(u64::MAX);
     let delay = u64::try_from(delay.as_nanos()).unwrap_or(u64::MAX);
     let added = with_store(|store| {
+        // A resend of one not yet with Internet Identity is due no later than
+        // it was: a delay never postpones what is already waiting.
+        let pending_due_at = key
+            .as_deref()
+            .and_then(|key| store.pending_due_at(ids::keyed(recipient, key)));
         let added = store.add(
             recipient,
             notification,
@@ -228,8 +234,13 @@ pub fn send(recipient: Principal, notification: Notification) {
             config.capacity_bytes as u64,
             now,
         );
-        if let Some(id) = added.filter(|_| delay > 0) {
-            store.delay_until(id, now.saturating_add(delay));
+        if let Some(id) = added {
+            let due_at = now.saturating_add(delay);
+            match pending_due_at {
+                Some(pending_due_at) => store.reschedule(id, pending_due_at.min(due_at), now),
+                None if delay > 0 => store.reschedule(id, due_at, now),
+                None => {}
+            }
         }
         if added.is_none() {
             refused(

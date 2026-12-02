@@ -48,7 +48,10 @@ module {
     /// their other devices are not notified of what they saw. `dismiss`
     /// deletes it while it is held. `null` sends it at once. More than an hour
     /// is cut to an hour. The expiry still counts from the send, so a delay
-    /// longer than `expiresIn` leaves nothing to send.
+    /// longer than `expiresIn` leaves nothing to send. Sending again with the
+    /// same key before it goes out replaces its content at once, and it goes
+    /// out at the earlier of the time it had and the new send's delay: a
+    /// resend never postpones it.
     delay : ?Time.Duration;
     /// Which funnel to count this notification in, on top of the hour it was
     /// sent in. One campaign, one kind of notification: whatever the app wants

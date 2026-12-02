@@ -52,7 +52,8 @@ for_each_library!(
 
 for_each_library!(
     delivers_once_the_delay_is_over,
-    sends_nothing_dismissed_while_held
+    sends_nothing_dismissed_while_held,
+    sends_a_held_one_now_when_resent_without_a_delay
 );
 
 for_each_library!(
@@ -374,6 +375,36 @@ fn sends_nothing_dismissed_while_held(library: Library) {
 
     assert_eq!(pushed, Vec::<String>::new());
     assert_eq!(inbox(&env, ii, &user), vec![]);
+    assert_eq!(status(&env, app).backlog, 0);
+}
+
+/// Sent again under its key without a delay, a held notification goes out
+/// at once with the new content, well before its delay is over.
+fn sends_a_held_one_now_when_resent_without_a_delay(library: Library) {
+    let env = env();
+    let ii = install_ii(&env);
+    let user = sign_up(&env, ii, APP);
+    let (app, web) = install_listed_app(&env, library, ii);
+    let long_delay = Duration::from_secs(10 * 60);
+
+    send_held(&env, app, user.principal, "held", "Held", long_delay);
+    send(&env, app, user.principal, "held", "Now", None);
+    let pushed = web.run_for(&env, DELIVERY_SECONDS);
+
+    assert!(
+        pushed.iter().any(|url| url == PUSH_ENDPOINT),
+        "Internet Identity pushed to {pushed:?}"
+    );
+    let entry = only_entry(&env, ii, &user);
+    assert_eq!(
+        pull_through_ii(&env, ii, &user, app, entry.id),
+        Some(Content {
+            title: "Now".into(),
+            body: None,
+            url: Some(format!("{APP}/inbox")),
+            dismissed: false,
+        })
+    );
     assert_eq!(status(&env, app).backlog, 0);
 }
 

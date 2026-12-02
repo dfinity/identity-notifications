@@ -504,20 +504,30 @@ impl Store {
         Some(id)
     }
 
-    /// Holds a notification that is not with Internet Identity yet until
-    /// `due_at`, parked as a retry is, so the flush that wakes for parked
-    /// entries sends it then. One already parked until later, such as one
-    /// Internet Identity asked for later, keeps its later time, and none is
-    /// held past its expiry.
-    pub fn delay_until(&mut self, id: NotificationId, due_at: u64) {
+    /// When a notification that is not with Internet Identity yet is due to
+    /// go: a time already passed for one waiting, its turn for one parked.
+    pub fn pending_due_at(&self, id: NotificationId) -> Option<u64> {
+        let (slot, entry) = self.entry_of(id)?;
+        (slot.kind == keys::WAITING || slot.kind == keys::PARKED).then_some(entry.due_at)
+    }
+
+    /// Makes a notification that is not with Internet Identity yet due at
+    /// `due_at`, and no later than its expiry: waiting where that is not after
+    /// `now`, else parked as a retry is, so the flush that wakes for parked
+    /// entries sends it then.
+    pub fn reschedule(&mut self, id: NotificationId, due_at: u64, now: u64) {
         let Some((slot, mut entry)) = self.entry_of(id) else {
             return;
         };
         if slot.kind != keys::WAITING && slot.kind != keys::PARKED {
             return;
         }
-        entry.due_at = entry.due_at.max(due_at).min(entry.expires_at);
-        self.place(entry, keys::PARKED, entry.due_at);
+        entry.due_at = due_at.min(entry.expires_at);
+        if entry.due_at <= now {
+            self.place(entry, keys::WAITING, entry.expires_at);
+        } else {
+            self.place(entry, keys::PARKED, entry.due_at);
+        }
     }
 
     /// When the outbox next has something to do: now, where anything is
