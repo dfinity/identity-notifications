@@ -37,8 +37,7 @@ by path.
   hovering over it shows the principal, and somebody without a name is shown
   as their principal's ends.
 - **Send** stores the message and notifies the other members of the channel
-  not looking at it through the library, the 1000 most recently active of
-  them at most, since each notification is a push Internet Identity sends
+  through the library, the 1000 most recently active of them at most, since each notification is a push Internet Identity sends
   out. The notification's title is the
   writer's name and the channel, its body is the message, and its link opens
   the channel. Its metadata carries the writer's principal and name, the
@@ -48,8 +47,18 @@ by path.
   which the newest message replaces, and it is worth delivering for a day.
 - **Not notifying someone who is looking.** While the page is visible, has
   focus and had input in the last minute, it calls `looking_at` for the open
-  channel every 5 seconds, and a member who did so in the last 10 seconds is
-  not notified of a message there. Reading a channel to its end, with the
+  channel every 30 seconds, and at once when it opens a channel or regains
+  focus. A member who did so in the last 40 seconds is sent the notification
+  of a message there with a `delay` of 30 seconds: their page marks the
+  message read meanwhile, which dismisses the notification while it is held,
+  so their other devices are only notified of what they did not read in time.
+  The report interval trades update calls against how soon the canister knows
+  someone is looking, hence the report at once on opening or focus. The
+  window is that interval plus the time a call takes to land, with some
+  slack; a longer one only holds more notifications after someone leaves. The
+  delay is how long someone can look away before their other devices are
+  notified, and is longer than the page takes to show a message and mark it
+  read. Reading a channel to its end, with the
   page in focus, calls `mark_read` with the newest message read: the canister
   keeps that as the member's read position there and dismisses the
   notification unless a newer message came in. Read positions are message
@@ -101,9 +110,10 @@ by path.
   many notifications were queued, accepted by Internet Identity, shown by a
   browser, and acted on, plus what was dropped or deferred and the backlog
   waiting to be sent, and how many errors the library counted. The
-  canister's `notification_stats` returns what the library's metrics derive
-  (the hourly and per-funnel counts and errors by kind), never the metrics as
-  they are, whose recent errors hold recipients and what was sent.
+  canister's `notification_stats` returns the library's metrics as they are:
+  hourly and per-funnel counts and errors by kind, with no user data. The
+  library's recent errors, which hold recipients and what was sent, are not
+  exposed.
 
 ## Service discoverability
 

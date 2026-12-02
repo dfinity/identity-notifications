@@ -183,7 +183,7 @@ export interface ChatService {
    * someone else came in.
    */
   mark_read: (channel: ChannelId, upTo: [] | [bigint]) => Promise<void>;
-  /** This page shows the channel: a new message there does not notify. */
+  /** This page shows the channel: a new message there notifies only later. */
   looking_at: (channel: ChannelId) => Promise<void>;
   /** Returns the name given, which is the one asked for unless taken. */
   claim_name: (wanted: string) => Promise<string>;
@@ -238,6 +238,7 @@ export const idlFactory: IDL.InterfaceFactory = ({ IDL }) => {
     BodyCharacters: IDL.Null,
     BodyTooLong: IDL.Null,
     CallFailed: IDL.Null,
+    DelayTooLong: IDL.Null,
     Evicted: IDL.Null,
     ExpiredUnseen: IDL.Null,
     ExpiredUnsent: IDL.Null,

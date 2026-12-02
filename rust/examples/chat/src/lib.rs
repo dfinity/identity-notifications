@@ -20,7 +20,7 @@ use ic_http_certification::{HttpRequest, HttpResponse, StatusCode};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap};
 use identity_notifications as notifications;
-use identity_notifications::{Bucket, Funnel, Memories, MisconfiguredSince, Notification, Value};
+use identity_notifications::{Memories, Metrics, Notification, Value};
 use include_dir::{include_dir, Dir};
 use std::cell::RefCell;
 use std::time::Duration;
@@ -249,13 +249,23 @@ fn leave(channel: ChannelId) {
     }
 }
 
-/// Posts a message and notifies the channel's other members who are not
-/// looking at it.
+/// Posts a message and notifies the channel's other members: at once where
+/// they are not looking at it, and after [`VIEWER_DELAY`] where they are, so
+/// their page can mark it read and dismiss the notification first.
 #[update]
 fn send(channel: ChannelId, text: String) {
     let posted = change(|channels, who, now| channels.post(channel, who, &text, now));
     for recipient in &posted.recipients {
         notifications::send(*recipient, notification_of(&posted));
+    }
+    for viewer in &posted.viewers {
+        notifications::send(
+            *viewer,
+            Notification {
+                delay: Some(VIEWER_DELAY),
+                ..notification_of(&posted)
+            },
+        );
     }
 }
 
@@ -271,9 +281,10 @@ fn mark_read(channel: ChannelId, up_to: Option<Seq>) {
     }
 }
 
-/// The caller's page shows the channel. The page calls it every 5 seconds
-/// while it is visible, focused and had input in the last minute; for
-/// [`channels::LOOKING_NS`] after, a new message there does not notify them.
+/// The caller's page shows the channel. The page calls it every 30 seconds,
+/// and at once when it opens a channel or regains focus, while it is visible,
+/// focused and had input in the last minute; for [`channels::LOOKING_NS`]
+/// after, a notification of a new message there is held for [`VIEWER_DELAY`].
 /// Nothing is recorded for somebody who is not in the channel.
 #[update]
 fn looking_at(channel: ChannelId) {
@@ -455,6 +466,12 @@ fn channel_path(channel: ChannelId) -> String {
 /// that was offline still learns the channel moved on.
 const MESSAGE_EXPIRY: Duration = Duration::from_nanos(channels::LIFETIME_NS);
 
+/// How long a notification to a member looking at the channel is held: how
+/// long they can look away before their other devices are notified. Longer
+/// than the page takes to show a message and mark it read, which dismisses
+/// the notification while it is held.
+const VIEWER_DELAY: Duration = Duration::from_secs(30);
+
 /// The notification about a message, the same for every recipient.
 fn notification_of(posted: &Posted) -> Notification {
     let from = posted.message.from;
@@ -492,29 +509,11 @@ fn notification_of(posted: &Posted) -> Notification {
     }
 }
 
-/// What the notification library's metrics say about delivery, without
-/// `recent_errors`, which names recipients and quotes what was sent.
-#[derive(Clone, Debug, CandidType, Deserialize)]
-pub struct NotificationStats {
-    /// Up to 720 hours, oldest first, each with its counts and its errors by
-    /// kind; hours with no traffic are absent.
-    pub hours: Vec<Bucket>,
-    pub funnels: Vec<Funnel>,
-    /// Notifications waiting for Internet Identity to accept them.
-    pub backlog: u64,
-    pub misconfigured: Option<MisconfiguredSince>,
-}
-
-/// The notification library's delivery counts, an hour per bucket.
+/// The notification library's delivery counts, an hour per bucket. They hold
+/// no user data; the library's recent errors, which do, stay inside.
 #[query]
-fn notification_stats() -> NotificationStats {
-    let metrics = notifications::metrics();
-    NotificationStats {
-        hours: metrics.hours,
-        funnels: metrics.funnels,
-        backlog: metrics.backlog,
-        misconfigured: metrics.misconfigured,
-    }
+fn notification_stats() -> Metrics {
+    notifications::metrics()
 }
 
 /// What the notification library is configured with, read from the canister's

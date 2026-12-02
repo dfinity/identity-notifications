@@ -49,8 +49,7 @@ already` while there are 50, the main one included.
   their notification for it. Nothing happens for a caller who is not in.
 - `send : (nat64, text) -> ()` posts a message. Refused with `no such
 channel`, or `join the channel first` for a caller who is not in. It
-  notifies the other members, except one whose page reported looking at the
-  channel in the last 10 seconds, and at most the 1000 most recently active
+  notifies the other members, at most the 1000 most recently active
   (who last joined, wrote, read or looked at the channel): the title is the writer's name, or the ends
   of their principal without one, then `in #` and the channel's name; the body
   is the text; the link opens the channel, at this app's origin, under `/c/`
@@ -59,7 +58,9 @@ channel`, or `join the channel first` for a caller who is not in. It
 channel: <the channel's id as text>, seq: <the message's number as text>,
 name: <the writer's name, where they claimed one> }`. Every member has one notification per channel (key
   `channel-` and the id): a newer message replaces the one before it, still
-  undelivered or already shown. It is worth delivering for a day.
+  undelivered or already shown. It is worth delivering for a day. A member
+  whose page reported looking at the channel in the last 40 seconds is sent
+  it 30 seconds later, unless their `mark_read` dismissed it by then.
 - `mark_read : (nat64, opt nat64) -> ()` says the caller has read the
   channel up to the message with that number, or up to the newest where it
   is null. It
@@ -68,9 +69,11 @@ name: <the writer's name, where they claimed one> }`. Every member has one notif
   else came in after it. Nothing is recorded for a caller who is not in the
   channel. The page calls it while it has focus and is scrolled to the end.
 - `looking_at : (nat64) -> ()` says the caller's page shows the channel, so
-  a message there in the next 10 seconds does not notify them. The page calls
-  it every 5 seconds while it is visible, has focus and had input in the last
-  minute. Nothing is recorded for a caller who is not in the channel.
+  for the next 40 seconds a message there notifies them only 30 seconds
+  later, unless they read it first. The page calls it every 30 seconds, and
+  at once when it opens a channel or regains focus, while it is visible, has
+  focus and had input in the last minute. Nothing is recorded for a caller
+  who is not in the channel.
 - `claim_name : (text) -> (text)` names the caller, replacing any name they
   had, and returns the name given: as written when nobody else holds it,
   otherwise the first free one of `name_1`, `name_2`, …, cut so that the
@@ -90,13 +93,13 @@ name: <the writer's name, where they claimed one> }`. Every member has one notif
   still shown, and `read_up_to`, the caller's read position, zero for none.
   Nothing announces a new message to a caller; read the channel again (the
   page reads it every three seconds).
-- `notification_stats : () -> (NotificationStats) query` returns what the
-  notification library's metrics say about delivery: the counts per hour and
+- `notification_stats : () -> (Metrics) query` returns the notification
+  library's metrics: the counts per hour and
   per funnel (`queued`, `accepted`, `received`, `opened`, `dropped`,
   `deferred`), how often each kind of error happened each hour, the backlog
   waiting to be accepted, and the last misconfiguration it noted, which stays
-  noted after a fix. It leaves out the library's recent errors, which name
-  recipients and quote notifications.
+  noted after a fix. The library's recent errors, which name recipients and
+  quote notifications, are not exposed.
 - `notification_config : () -> (NotificationConfig) query` returns the origin
   notifications are sent for and the Internet Identity canister they go
   through, each null where unset. While either is unset, every send is

@@ -42,10 +42,12 @@ pub const MAX_RECIPIENTS: usize = 1000;
 /// channel after it is sent: a day.
 pub const LIFETIME_NS: u64 = 24 * 60 * 60 * 1_000_000_000;
 
-/// A member whose page reported looking at a channel this recently is not
-/// notified of a new message there. It covers the page's 5 second report
-/// interval, the time an update call takes to land, and one late report.
-pub const LOOKING_NS: u64 = 10 * 1_000_000_000;
+/// A member whose page reported looking at a channel this recently is looking
+/// at it, and their notification of a new message there is held for a while.
+/// It covers the page's 30 second report interval, the time an update call
+/// takes to land, and some slack; a longer one only holds more notifications
+/// after they leave.
+pub const LOOKING_NS: u64 = 40 * 1_000_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Deserialize)]
 pub struct Member {
@@ -149,8 +151,11 @@ pub struct Posted {
     pub channel_name: String,
     pub message: Message,
     /// The other members not looking at the channel, the most recently
-    /// active first, at most [`MAX_RECIPIENTS`] of them.
+    /// active first.
     pub recipients: Vec<Principal>,
+    /// The other members looking at the channel, the most recently active
+    /// first. With `recipients`, at most [`MAX_RECIPIENTS`] of them.
+    pub viewers: Vec<Principal>,
 }
 
 /// A channel that was deleted, and who was in it.
@@ -298,25 +303,26 @@ impl Channels {
             channel.messages.drain(..surplus);
         }
 
-        let mut recipients: Vec<(Principal, u64)> = channel
+        let mut others: Vec<(&Principal, &Member)> = channel
             .members
             .iter()
             .filter(|(who, _)| **who != from)
-            .filter(|(_, member)| {
+            .collect();
+        others.sort_by_key(|(_, member)| Reverse(member.active_at));
+        others.truncate(MAX_RECIPIENTS);
+        let (viewers, recipients): (Vec<_>, Vec<_>) =
+            others.into_iter().partition(|(_, member)| {
                 member
                     .looked_at
-                    .is_none_or(|looked_at| now.saturating_sub(looked_at) >= LOOKING_NS)
-            })
-            .map(|(who, member)| (*who, member.active_at))
-            .collect();
-        recipients.sort_by_key(|(_, active_at)| Reverse(*active_at));
-        recipients.truncate(MAX_RECIPIENTS);
+                    .is_some_and(|looked_at| now.saturating_sub(looked_at) < LOOKING_NS)
+            });
 
         Ok(Posted {
             channel: id,
             channel_name: channel.name.clone(),
             message,
-            recipients: recipients.into_iter().map(|(who, _)| who).collect(),
+            recipients: recipients.into_iter().map(|(who, _)| *who).collect(),
+            viewers: viewers.into_iter().map(|(who, _)| *who).collect(),
         })
     }
 
@@ -498,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_goes_to_every_other_member_not_looking_at_the_channel() {
+    fn a_message_tells_apart_the_other_members_looking_at_the_channel() {
         let mut channels = Channels::new(0);
         for n in 1..=4 {
             channels.join(MAIN, member(n), 10).unwrap();
@@ -514,6 +520,7 @@ mod tests {
         let mut recipients = posted.recipients.clone();
         recipients.sort();
         assert_eq!(recipients, vec![member(1), member(4)]);
+        assert_eq!(posted.viewers, vec![member(3)]);
         assert_eq!(posted.channel_name, "main");
         assert_eq!(
             members_of(&channels, MAIN).len(),

@@ -202,8 +202,9 @@ cargo test
 [`examples/chat`](examples/chat) is the [notification
 chat](https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net), deployed for anyone to try:
 a canister with channels that serves its own frontend, notifies a channel's
-members of each message, skips whoever is looking at the channel, and dismisses
-a notification once its channel is read. It embeds its built frontend, so
+members of each message, holds the notification of whoever is looking at the
+channel long enough for them to read it, and dismisses a notification once its
+channel is read. It embeds its built frontend, so
 build that first:
 
 ```

@@ -113,9 +113,6 @@ type ErrorKind = variant {
   ExpiredUnsent;
   // The title was longer than 128 characters, and was cut.
   TitleTooLong;
-  // `expires_in` was less than five minutes, and was raised to five
-  // minutes.
-  ExpiryTooSoon;
   // Internet Identity answered with an internal error; the detail has its
   // message. The batch is tried again.
   InternalCanisterError;
@@ -130,6 +127,8 @@ type ErrorKind = variant {
   // The funnel was empty, longer than 64 characters, or held control
   // characters or bidi overrides.
   FunnelInvalid;
+  // `delay` was more than an hour, and was cut to an hour.
+  DelayTooLong;
   // The batch was larger than Internet Identity takes; the detail has its
   // limit. Sent again in smaller batches.
   BatchTooLarge;
@@ -154,6 +153,9 @@ type ErrorKind = variant {
   // characters or bidi overrides. It was fixed, or dropped where it could
   // not be.
   UrlInvalid;
+  // `expires_in` was less than five minutes, and was raised to five
+  // minutes.
+  ExpiryTooSoon;
 };
 // What became of the notifications an app labelled with one funnel name.
 type Funnel = record { name : text; counts : Counts };
@@ -279,6 +281,18 @@ type Message = record {
   from : principal;
   "text" : text;
 };
+// Counts only, with no user data, so an app can expose it as it is. The
+// errors behind them are in [`crate::recent_errors`].
+type Metrics = record {
+  // What keeps notifications in the outbox now, and since when.
+  misconfigured : opt MisconfiguredSince;
+  // Up to 720 buckets, oldest first. Hours with no traffic are absent.
+  hours : vec Bucket;
+  // One per funnel an app has labelled, until it forgets it.
+  funnels : vec Funnel;
+  // Notifications waiting for Internet Identity to accept them.
+  backlog : nat64;
+};
 type Misconfigured = variant {
   // `notification_origin` is unset or empty.
   Origin;
@@ -300,17 +314,6 @@ type NotificationConfig = record {
   origin : opt text;
   // `notification_sender`, where it is set and a principal.
   sender : opt principal;
-};
-// What the notification library's metrics say about delivery, without
-// `recent_errors`, which names recipients and quotes what was sent.
-type NotificationStats = record {
-  misconfigured : opt MisconfiguredSince;
-  // Up to 720 hours, oldest first, each with its counts and its errors by
-  // kind; hours with no traffic are absent.
-  hours : vec Bucket;
-  funnels : vec Funnel;
-  // Notifications waiting for Internet Identity to accept them.
-  backlog : nat64;
 };
 // A metadata value, as ICRC-3 defines one.
 type Value = variant {
@@ -363,9 +366,10 @@ service : () -> {
   // notifications, and forgets their arrival, so their next sign-in is a first
   // one again.
   leave_all : () -> ();
-  // The caller's page shows the channel. The page calls it every 5 seconds
-  // while it is visible, focused and had input in the last minute; for
-  // [`channels::LOOKING_NS`] after, a new message there does not notify them.
+  // The caller's page shows the channel. The page calls it every 30 seconds,
+  // and at once when it opens a channel or regains focus, while it is visible,
+  // focused and had input in the last minute; for [`channels::LOOKING_NS`]
+  // after, a notification of a new message there is held for [`VIEWER_DELAY`].
   // Nothing is recorded for somebody who is not in the channel.
   looking_at : (nat64) -> ();
   // The caller has read the channel up to message `up_to`, by its number, or
@@ -374,9 +378,11 @@ service : () -> {
   // somebody who is not in the channel.
   mark_read : (nat64, opt nat64) -> ();
   notification_config : () -> (NotificationConfig) query;
-  // The notification library's delivery counts, an hour per bucket.
-  notification_stats : () -> (NotificationStats) query;
-  // Posts a message and notifies the channel's other members who are not
-  // looking at it.
+  // The notification library's delivery counts, an hour per bucket. They hold
+  // no user data; the library's recent errors, which do, stay inside.
+  notification_stats : () -> (Metrics) query;
+  // Posts a message and notifies the channel's other members: at once where
+  // they are not looking at it, and after [`VIEWER_DELAY`] where they are, so
+  // their page can mark it read and dismiss the notification first.
   send : (nat64, text) -> ();
 }

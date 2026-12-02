@@ -212,10 +212,11 @@ const recentre = () => {
 const POLL_MS = 3_000;
 /**
  * How often a focused page tells the canister the member is looking at the
- * open channel, which then does not notify them there. Under the canister's
- * 10 seconds.
+ * open channel, which then holds their notifications there for a while. Under
+ * the canister's 40 seconds; opening a channel and regaining focus report at
+ * once.
  */
-const LOOKING_MS = 5_000;
+const LOOKING_MS = 30_000;
 /** How recent the last input must be for the member to count as present. */
 const PRESENT_MS = 60_000;
 /** The longest message the canister keeps, in characters. */
@@ -1383,7 +1384,7 @@ const openChannel = (id: ChannelId, replace = false) => {
   drawChannels();
   draw();
   render();
-  void refresh();
+  void refresh().then(reportLooking);
 };
 
 window.addEventListener("popstate", () => {
@@ -2308,8 +2309,9 @@ for (const type of [
 }
 
 /**
- * While the member is present in the open channel: tells the canister so,
- * and it does not notify them of what is written there meanwhile.
+ * While the member is present in the open channel: tells the canister so, and
+ * it holds their notifications of what is written there meanwhile, long enough
+ * for this page to mark it read and dismiss them.
  */
 const reportLooking = () => {
   if (
@@ -2329,6 +2331,7 @@ const reportLooking = () => {
 
 document.addEventListener("visibilitychange", markRead);
 window.addEventListener("focus", markRead);
+window.addEventListener("focus", reportLooking);
 
 // ===== Installing the app =====
 
