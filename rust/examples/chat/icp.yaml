@@ -8,13 +8,15 @@ canisters:
         # (the identity-notifications crate).
         #
         # The Internet Identity this canister sends through, and whose signed
-        # caller info it trusts when it serves a notification's content.
-        # Mainnet's by default; a local Internet Identity has its own id.
+        # caller info it trusts when it serves a notification's content: the
+        # staging deployment's, at beta.id.ai, as the deployed app uses.
+        # Mainnet's is rdmx6-jaaaa-aaaaa-aaadq-cai, and a local one has its
+        # own id.
         notification_sender: "fgte5-ciaaa-aaaad-aaatq-cai"
         # This app's own origin, exactly as the browser reaches it. It names
         # the canister, so it is only known once the canister exists: deploy,
         # read the id, fill this in, deploy again. Until then nothing is sent
-        # and the stats panel says "misconfigured: origin".
+        # and the stats panel says no origin is set.
         notification_origin: "https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net"
         #
         # The app's own: the Internet Identity the page and its service worker
