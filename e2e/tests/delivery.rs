@@ -55,6 +55,11 @@ for_each_library!(
     sends_nothing_dismissed_while_held
 );
 
+for_each_library!(
+    hands_an_error_to_the_handler_after_the_send,
+    keeps_sending_and_reporting_past_a_trapping_handler
+);
+
 /// The inbox entries the browser has, oldest first.
 fn inbox(env: &PocketIc, ii: Principal, user: &User) -> Vec<NotificationToShow> {
     (0..8)
@@ -370,6 +375,97 @@ fn sends_nothing_dismissed_while_held(library: Library) {
     assert_eq!(pushed, Vec::<String>::new());
     assert_eq!(inbox(&env, ii, &user), vec![]);
     assert_eq!(status(&env, app).backlog, 0);
+}
+
+/// How long the library's timers take to hand reports to the handler.
+const REPORT_SECONDS: u64 = 5;
+
+fn report(kind: &str, value: &str) -> Report {
+    Report {
+        kind: kind.into(),
+        value: Some(value.into()),
+    }
+}
+
+/// An error `send` fixes reaches the app's handler from the library's timer,
+/// and the notification goes out as fixed.
+fn hands_an_error_to_the_handler_after_the_send(library: Library) {
+    let env = env();
+    let ii = install_ii(&env);
+    let user = sign_up(&env, ii, APP);
+    let (app, web) = install_listed_app(&env, library, ii);
+
+    send(&env, app, user.principal, "blank", "", None);
+
+    assert_eq!(reports(&env, app), vec![], "reported inside the send");
+    assert_eq!(status(&env, app).backlog, 1, "the send was rolled back");
+    let pushed = web.run_for(&env, DELIVERY_SECONDS);
+
+    assert_eq!(reports(&env, app), vec![report("titleempty", "")]);
+    assert!(
+        pushed.iter().any(|url| url == PUSH_ENDPOINT),
+        "Internet Identity pushed to {pushed:?}"
+    );
+    let entry = only_entry(&env, ii, &user);
+    assert_eq!(
+        pull_through_ii(&env, ii, &user, app, entry.id),
+        Some(Content {
+            title: "".into(),
+            body: None,
+            url: Some(format!("{APP}/inbox")),
+            dismissed: false,
+        })
+    );
+}
+
+/// A handler that traps loses the report it trapped on and nothing else: the
+/// send stays, and later errors still reach it. The Motoko library hands each
+/// report over in a message of its own, so the rest of that batch reaches it
+/// too; the Rust library hands a batch over in one timer, which the trap rolls
+/// back whole.
+fn keeps_sending_and_reporting_past_a_trapping_handler(library: Library) {
+    let env = env();
+    let ii = install_ii(&env);
+    let user = sign_up(&env, ii, APP);
+    let (app, web) = install_listed_app(&env, library, ii);
+
+    send(
+        &env,
+        app,
+        user.principal,
+        "trap",
+        "trap\tthen",
+        Some("b\u{0}"),
+    );
+    let pushed = web.run_for(&env, DELIVERY_SECONDS);
+
+    assert!(
+        pushed.iter().any(|url| url == PUSH_ENDPOINT),
+        "Internet Identity pushed to {pushed:?}"
+    );
+    let entry = only_entry(&env, ii, &user);
+    assert_eq!(
+        pull_through_ii(&env, ii, &user, app, entry.id),
+        Some(Content {
+            title: "trap then".into(),
+            body: Some("b".into()),
+            url: Some(format!("{APP}/inbox")),
+            dismissed: false,
+        })
+    );
+    let after_trap = match library {
+        Library::Rust => vec![],
+        _ => vec![report("bodycharacters", "b\u{0}")],
+    };
+    assert_eq!(reports(&env, app), after_trap);
+
+    send(&env, app, user.principal, "later", "", None);
+    web.run_for(&env, REPORT_SECONDS);
+
+    assert_eq!(
+        reports(&env, app),
+        [after_trap, vec![report("titleempty", "")]].concat()
+    );
 }
 
 /// An app on the published Motoko 0.3.2 upgrades to the current library with

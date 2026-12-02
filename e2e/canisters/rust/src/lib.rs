@@ -7,7 +7,7 @@ use ic_cdk::{init, post_upgrade, query, update};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
 use ic_stable_structures::DefaultMemoryImpl;
 use identity_notifications as notifications;
-use notifications::{Memories, Misconfigured, Notification};
+use notifications::{ErrorSeen, Memories, Misconfigured, Notification};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -16,6 +16,13 @@ notifications::endpoints!();
 thread_local! {
     static MEMORIES: RefCell<MemoryManager<DefaultMemoryImpl>> =
         RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
+    static REPORTS: RefCell<Vec<Report>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(CandidType, Clone)]
+struct Report {
+    kind: String,
+    value: Option<String>,
 }
 
 #[derive(CandidType)]
@@ -44,9 +51,32 @@ fn open_notifications() {
                 metrics: MemoryId::new(2),
                 state: MemoryId::new(3),
             },
-            None,
+            Some(keep_report),
         )
     });
+}
+
+/// Keeps each error the library reports, and traps on one whose value starts
+/// with `trap`, as a faulty handler would.
+fn keep_report(seen: &ErrorSeen) {
+    if seen
+        .value
+        .as_deref()
+        .is_some_and(|value| value.starts_with("trap"))
+    {
+        ic_cdk::trap("the handler trapped");
+    }
+    REPORTS.with_borrow_mut(|reports| {
+        reports.push(Report {
+            kind: format!("{:?}", seen.kind),
+            value: seen.value.clone(),
+        })
+    });
+}
+
+#[query]
+fn handled() -> Vec<Report> {
+    REPORTS.with_borrow(|reports| reports.clone())
 }
 
 #[update]

@@ -16,6 +16,9 @@ type Content = record {
   dismissed : bool;
 };
 
+// An error the library handed to the app's handler.
+type Report = record { kind : text; value : opt text };
+
 type Status = record {
   // Notifications waiting for Internet Identity to accept them.
   backlog : nat64;
@@ -31,6 +34,9 @@ service : {
   send_held : (to : principal, key : text, title : text, delay_seconds : nat64) -> ();
   dismiss : (to : principal, key : text) -> ();
   status : () -> (Status) query;
+  // The errors the handler kept, oldest first. The handler traps on one whose
+  // value starts with `trap`, and keeps nothing of it.
+  handled : () -> (vec Report) query;
   _internet_identity_notification_content : (nat64) -> (opt Content) query;
   _internet_identity_notification_received : (nat64) -> ();
   _internet_identity_notification_opened : (nat64) -> ();

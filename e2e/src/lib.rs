@@ -268,6 +268,14 @@ pub struct Content {
     pub dismissed: bool,
 }
 
+/// An error a test app's handler kept: its kind in lower case, without
+/// Motoko's `#`.
+#[derive(CandidType, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub kind: String,
+    pub value: Option<String>,
+}
+
 /// What a test app reports of its outbox.
 #[derive(CandidType, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Status {
@@ -864,6 +872,19 @@ pub fn status(env: &PocketIc, app: CanisterId) -> Status {
     let (status,): (Status,) =
         query_candid_as(env, app, Principal::anonymous(), "status", ()).expect("status");
     status
+}
+
+/// The errors the app's handler kept, oldest first.
+pub fn reports(env: &PocketIc, app: CanisterId) -> Vec<Report> {
+    let (reports,): (Vec<Report>,) =
+        query_candid_as(env, app, Principal::anonymous(), "handled", ()).expect("handled");
+    reports
+        .into_iter()
+        .map(|report| Report {
+            kind: report.kind.trim_start_matches('#').to_lowercase(),
+            ..report
+        })
+        .collect()
 }
 
 /// What the app answers `caller` asking for notification `id` without caller
