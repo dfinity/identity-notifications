@@ -747,10 +747,10 @@ impl Store {
 
     /// Internet Identity asked for this one later, or the application's
     /// configuration refused its batch. Not a refusal of the notification, so
-    /// it does not spend the second attempt, and it waits until the retry
-    /// time, which a resend does not move earlier. A retry at or past its expiry could not be made, so it is given
-    /// up on now. One the app dismissed is not tried again: Internet Identity
-    /// does not have it, so it is retired.
+    /// it does not spend the second attempt, and it waits until the retry time,
+    /// which a resend does not move earlier. A retry at or past its expiry
+    /// could not be made, so it is given up on now. One the app dismissed is
+    /// not tried again: Internet Identity does not have it, so it is retired.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64, now: u64) {
         if !self.is_out_with_batch(entry.id) {
             return;
