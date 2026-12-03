@@ -2,6 +2,43 @@
 
 ## Next
 
+* An app's own service worker can now read a notification's content and
+  report it received and opened, as the recipient. `@icp-sdk/auth` calls these
+  endpoints as the signed-in user, without Internet Identity's caller info,
+  where an installed web app delivers its own notifications. Every other caller
+  is still refused.
+* Breaking change: `Types.Misconfigured` has a new case, `#notListedFrontend`,
+  so a `switch` over it that names every case needs one more.
+* A frontend that signs in with a `derivationOrigin`, such as one frontend of a
+  suite, can now send notifications to the users of the application at that
+  origin. Set the optional `notification_derivation_origin` variable to it: a
+  send names it as the application the notifications are for, and a pull is
+  answered when Internet Identity's caller info names it, since that is the
+  origin it mints the pull for. Unset, nothing changes. An application that does
+  not list the frontend among its alternative origins is reported as
+  `#notListedFrontend` under `misconfigured`, and its notifications wait in the
+  outbox, as they do for an unlisted sender.
+* A batch refused for an unlisted sender or an unlisted frontend is tried
+  again a minute later, instead of at the next two-second flush, and still
+  without spending the notification's second attempt. Only the application's
+  operator can fix either, so the calls in between spent cycles on the same
+  answer.
+* `misconfigured` is cleared once Internet Identity accepts a notification, so
+  `metrics()` stops reporting a misconfiguration the operator has fixed. A
+  batch it defers whole, as it does while it fetches the application's sender
+  list, confirms nothing and leaves it reported.
+* At the capacity ceiling, a notification waiting for a later attempt is shed
+  along with those waiting to be sent: the lowest urgency first, and within it
+  the soonest to expire. A backlog parked by a refused configuration no longer
+  keeps an urgent notification out.
+* A notification deferred past its expiry is cleaned up when it expires,
+  rather than at the retry.
+* A notification a channel reports showing during its second attempt is
+  settled as accepted when that attempt fails, so its content stays until it
+  expires for the devices still to pull it, and it is not counted as dropped.
+* A pull's origin is compared in Internet Identity's spelling of the configured
+  origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
+
 ## 0.3.2
 
 * Security fix: the three endpoints Internet Identity calls now check the

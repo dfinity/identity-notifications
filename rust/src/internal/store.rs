@@ -71,9 +71,8 @@ struct Slot {
     lane: u8,
     expires_at: u64,
     due_at: u64,
-    /// Who the notification is for, so a pull is still answerable while the
-    /// entry itself is out with a batch. Absent only in a row written before
-    /// the library had a use for it.
+    /// Who the notification is for. Absent only in a row written before the
+    /// library kept it here, where the entry answers instead.
     recipient: Option<Principal>,
 }
 
@@ -82,12 +81,13 @@ impl Slot {
         match self.kind {
             keys::WAITING => EntryKey::waiting(self.lane, self.expires_at, id),
             keys::PARKED => EntryKey::parked(self.due_at, id),
+            keys::SENDING => EntryKey::sending(id),
             _ => EntryKey::accepted(self.expires_at, id),
         }
     }
 
     fn queued(&self) -> bool {
-        self.kind == keys::WAITING || self.kind == keys::PARKED
+        self.kind == keys::WAITING || self.kind == keys::PARKED || self.kind == keys::SENDING
     }
 }
 
@@ -304,6 +304,8 @@ impl Storable for MetricsRow {
     const BOUND: Bound = Bound::Unbounded;
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
+        use Misconfigured::*;
+
         let mut bytes = Vec::new();
         match self {
             MetricsRow::Hour(bucket) => {
@@ -322,9 +324,10 @@ impl Storable for MetricsRow {
                     Some(since) => {
                         bytes.push(1);
                         bytes.push(match since.why {
-                            Misconfigured::Origin => 0,
-                            Misconfigured::Sender => 1,
-                            Misconfigured::NotAuthorizedSender => 2,
+                            Origin => 0,
+                            Sender => 1,
+                            NotAuthorizedSender => 2,
+                            NotListedFrontend => 3,
                         });
                         bytes.extend_from_slice(&since.since.to_be_bytes());
                     }
@@ -361,6 +364,7 @@ impl Storable for MetricsRow {
                     why: match take_u8(&mut rest) {
                         0 => Misconfigured::Origin,
                         1 => Misconfigured::Sender,
+                        3 => Misconfigured::NotListedFrontend,
                         _ => Misconfigured::NotAuthorizedSender,
                     },
                     since: take_u64(&mut rest),
@@ -586,9 +590,8 @@ impl Store {
                         .next()
                         .map(|row| row.into_pair())
                     {
-                        Some((key, Row::Entry(entry))) => {
-                            self.entries.remove(&key);
-                            self.keep_recipient(&entry);
+                        Some((_, Row::Entry(entry))) => {
+                            self.place(entry, keys::SENDING, 0);
                             taken.push(entry);
                             progressed = true;
                         }
@@ -615,9 +618,15 @@ impl Store {
     }
 
     /// One more attempt, later in the notification's window. `false` when this
-    /// was that attempt and the notification is now dropped.
+    /// was that attempt and the notification is now dropped. One a channel
+    /// reported showing while its batch was out was delivered after all: it is
+    /// settled as accepted, and its content stays until it expires.
     pub fn park(&mut self, mut entry: Entry, now: u64) -> bool {
         if entry.retried {
+            if self.is_received(&entry) {
+                self.settle(&entry);
+                return true;
+            }
             self.unplace(entry.id);
             self.release(entry.id);
             return false;
@@ -629,10 +638,13 @@ impl Store {
         true
     }
 
-    /// Internet Identity asked for this one later. Not a refusal, so it does
-    /// not spend the second attempt.
+    /// Internet Identity asked for this one later, or the application's
+    /// configuration refused its batch. Not a refusal of the notification, so
+    /// it does not spend the second attempt.
+    /// The attempt is due by the notification's expiry at the latest, so an
+    /// entry that expires first is cleaned up then rather than at the retry.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
-        entry.due_at = retry_after;
+        entry.due_at = retry_after.min(entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
@@ -743,30 +755,10 @@ impl Store {
         self.content.get(&id).map(|StoredContent(content)| content)
     }
 
-    /// Puts the recipient on the slot of an entry about to leave, for a slot
-    /// written before slots carried one. The entry answered for those, and it
-    /// is the entry that a batch takes away, so without this a pull landing
-    /// while that batch is in flight has nothing left to read.
-    fn keep_recipient(&mut self, entry: &Entry) {
-        let Some(slot) = self.slot_of(entry.id) else {
-            return;
-        };
-        if slot.recipient.is_some() {
-            return;
-        }
-        self.entries.insert(
-            EntryKey::slot(entry.id),
-            Row::Slot(Slot {
-                recipient: Some(entry.recipient),
-                ..slot
-            }),
-        );
-    }
-
     /// Who this notification is for, for as long as there is one.
     ///
-    /// The slot answers while the entry is out with a batch in flight, and the
-    /// entry answers for a slot written before slots carried a recipient. Both
+    /// The slot answers, and the entry answers for a slot written before slots
+    /// carried a recipient. Both
     /// go when the content does, so content an app still holds always has a
     /// recipient to answer for it.
     pub fn recipient_of(&self, id: NotificationId) -> Option<Principal> {
@@ -811,6 +803,16 @@ impl Store {
         self.set_meta(meta);
     }
 
+    /// Internet Identity took a batch, so nothing is misconfigured any more.
+    pub fn clear_misconfigured(&mut self) {
+        let mut meta = self.meta();
+        if meta.misconfigured.is_none() {
+            return;
+        }
+        meta.misconfigured = None;
+        self.set_meta(meta);
+    }
+
     pub fn is_seeded(&self) -> bool {
         self.meta().id_seed != 0
     }
@@ -847,6 +849,8 @@ impl Store {
     }
 
     fn bump(&mut self, key: u64, event: Event, count: u64) {
+        use Event::*;
+
         let mut row = match self.rows.get(&key) {
             Some(row) => row,
             // A funnel the app has forgotten is not brought back by a
@@ -864,12 +868,12 @@ impl Store {
             MetricsRow::Counters(_) => return,
         };
         match event {
-            Event::Queued => counts.queued += count,
-            Event::Accepted => counts.accepted += count,
-            Event::Deferred => counts.deferred += count,
-            Event::Received => counts.received += count,
-            Event::Opened => counts.opened += count,
-            Event::Dropped => counts.dropped += count,
+            Queued => counts.queued += count,
+            Accepted => counts.accepted += count,
+            Deferred => counts.deferred += count,
+            Received => counts.received += count,
+            Opened => counts.opened += count,
+            Dropped => counts.dropped += count,
         }
 
         self.rows.insert(key, row);
@@ -976,6 +980,19 @@ impl Store {
         self.place(entry, slot.kind, at);
     }
 
+    /// Whether a channel reported showing this notification, on the entry a
+    /// batch carried or on the live one a report made while the batch was out
+    /// updated.
+    fn is_received(&self, entry: &Entry) -> bool {
+        entry.received
+            || self.slot_of(entry.id).is_some_and(|slot| {
+                matches!(
+                    self.entries.get(&slot.key(entry.id)),
+                    Some(Row::Entry(live)) if live.received
+                )
+            })
+    }
+
     fn slot_of(&self, id: NotificationId) -> Option<Slot> {
         match self.entries.get(&EntryKey::slot(id)) {
             Some(Row::Slot(slot)) => Some(slot),
@@ -983,8 +1000,10 @@ impl Store {
         }
     }
 
-    /// Puts an entry in one of the three orders and records where it went.
-    fn place(&mut self, entry: Entry, kind: u8, at: u64) {
+    /// Puts an entry in one of the orders and records where it went. An entry
+    /// coming back from a batch keeps the receipt and the open a channel
+    /// reported while the batch was being sent.
+    fn place(&mut self, mut entry: Entry, kind: u8, at: u64) {
         let slot = Slot {
             kind,
             recipient: Some(entry.recipient),
@@ -995,7 +1014,12 @@ impl Store {
 
         let was = self.slot_of(entry.id);
         if let Some(old) = was {
-            self.entries.remove(&old.key(entry.id));
+            if let Some(Row::Entry(sent)) = self.entries.remove(&old.key(entry.id)) {
+                if old.kind == keys::SENDING {
+                    entry.received |= sent.received;
+                    entry.opened |= sent.opened;
+                }
+            }
         }
 
         self.entries.insert(slot.key(entry.id), Row::Entry(entry));
@@ -1033,37 +1057,58 @@ impl Store {
         }
     }
 
-    /// Sheds the outbox, lowest lane first. Never accepted content: a pull
-    /// has to find it.
+    /// Sheds the outbox, waiting and parked entries alike: the lowest lane
+    /// first, and within a lane the soonest to expire first. Never accepted
+    /// content or a batch that is out: a pull has to find it.
     fn shed(&mut self, capacity_bytes: u64, needed: u64) {
         for lane in (0..LANES).rev() {
+            let mut parked: Vec<Entry> = self
+                .entries
+                .range(EntryKey::parked_start()..=EntryKey::parked_due_by(u64::MAX))
+                .filter_map(|row| match row.value() {
+                    Row::Entry(entry) if entry.lane == lane => Some(entry),
+                    _ => None,
+                })
+                .collect();
+            parked.sort_by_key(|entry| std::cmp::Reverse((entry.expires_at, entry.id)));
+
             while self.meta().bytes + needed > capacity_bytes {
-                let Some(entry) = self
+                let waiting = self
                     .entries
                     .range(EntryKey::lane_start(lane)..=EntryKey::lane_end(lane))
                     .next()
                     .and_then(|row| match row.value() {
                         Row::Entry(entry) => Some(entry),
                         Row::Slot(_) => None,
-                    })
-                else {
+                    });
+                let victim = match (waiting, parked.last()) {
+                    (Some(waiting), Some(soonest_parked))
+                        if soonest_parked.expires_at < waiting.expires_at =>
+                    {
+                        parked.pop()
+                    }
+                    (Some(waiting), _) => Some(waiting),
+                    (None, _) => parked.pop(),
+                };
+                let Some(victim) = victim else {
                     break;
                 };
 
-                self.unplace(entry.id);
-                self.release(entry.id);
+                self.unplace(victim.id);
+                self.release(victim.id);
             }
         }
     }
 }
 
 pub fn lane_of(urgency: Option<crate::types::Urgency>) -> usize {
-    use crate::types::Urgency;
+    use crate::types::Urgency::*;
+
     match urgency.unwrap_or_default() {
-        Urgency::High => 0,
-        Urgency::Normal => 1,
-        Urgency::Low => 2,
-        Urgency::VeryLow => 3,
+        High => 0,
+        Normal => 1,
+        Low => 2,
+        VeryLow => 3,
     }
 }
 
@@ -1119,6 +1164,7 @@ mod tests {
             Misconfigured::Origin,
             Misconfigured::Sender,
             Misconfigured::NotAuthorizedSender,
+            Misconfigured::NotListedFrontend,
         ] {
             row_round_trip(MetricsRow::Counters(Meta {
                 counter: 1,
@@ -1302,8 +1348,8 @@ mod tests {
         }
     }
 
-    /// A row an earlier version wrote carries no recipient, and the entry that
-    /// answered for it is what a batch takes away.
+    /// A row an earlier version wrote carries no recipient, and a batch taking
+    /// its entry leaves it answerable.
     #[test]
     fn a_row_written_before_slots_carried_a_recipient_still_answers_mid_batch() {
         let mut store = store();
@@ -1321,11 +1367,7 @@ mod tests {
 
         assert_eq!(store.take(10).len(), 1, "the entry leaves with the batch");
 
-        assert_eq!(
-            store.recipient_of(id),
-            Some(alice()),
-            "and the slot answers in its place"
-        );
+        assert_eq!(store.recipient_of(id), Some(alice()));
     }
 
     #[test]
@@ -1450,6 +1492,82 @@ mod tests {
     }
 
     #[test]
+    fn the_ceiling_sheds_by_lane_then_by_expiry_whether_waiting_or_parked() {
+        // What one of these notifications costs, as the store counts it.
+        let size = {
+            let mut probe = store();
+            probe.add(alice(), note("x", Some("probe"), None), HOUR, ROOMY, 0);
+            probe.meta().bytes
+        };
+        let mut store = store();
+        let capacity = 4 * size;
+        let add = |store: &mut Store, key: &str, urgency: Urgency, expires_at: u64| {
+            store
+                .add(
+                    alice(),
+                    note("x", Some(key), Some(urgency)),
+                    expires_at,
+                    capacity,
+                    0,
+                )
+                .expect("room for it")
+        };
+
+        let parked = add(&mut store, "parked", Urgency::VeryLow, 2 * HOUR);
+        let refused = store.take(10).pop().unwrap();
+        store.defer(refused, MINUTE);
+        let soonest = add(&mut store, "soonest", Urgency::VeryLow, HOUR);
+        let latest = add(&mut store, "latest", Urgency::VeryLow, 3 * HOUR);
+        let normal = add(&mut store, "normal", Urgency::Normal, HOUR);
+
+        let mut shed = Vec::new();
+        for i in 0..4 {
+            add(&mut store, &format!("urgent-{i}"), Urgency::High, HOUR);
+            shed.extend(
+                [soonest, parked, latest, normal]
+                    .into_iter()
+                    .filter(|id| !store.holds(*id) && !shed.contains(id))
+                    .collect::<Vec<_>>(),
+            );
+        }
+
+        assert_eq!(shed, vec![soonest, parked, latest, normal]);
+        assert_eq!(store.backlog(), 4, "the urgent four");
+    }
+
+    #[test]
+    fn a_deferral_past_the_expiry_is_due_at_the_expiry() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let entry = store.take(1).pop().unwrap();
+
+        store.defer(entry, HOUR + MINUTE);
+
+        assert_eq!(store.next_due(), Some(HOUR));
+    }
+
+    #[test]
+    fn a_receipt_during_the_second_attempt_settles_it_rather_than_dropping_it() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10).pop().unwrap();
+        assert!(store.park(first, 0));
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10).pop().unwrap();
+
+        assert!(store.mark_received(id), "a channel shows it mid-call");
+        assert!(store.park(second, 30 * HOUR - 1), "delivered, not dropped");
+
+        assert!(store.holds(id), "kept for the devices still to pull it");
+        assert_eq!(store.backlog(), 0, "nothing left to send");
+        store.sweep(30 * HOUR);
+        assert!(!store.holds(id), "until it expires");
+        assert_eq!(store.hours()[0].counts.dropped, 0);
+    }
+
+    #[test]
     fn a_sweep_frees_the_room_accepted_content_was_holding() {
         let mut store = store();
         // Room for one notification and no more.
@@ -1493,6 +1611,24 @@ mod tests {
         store.promote(30 * HOUR);
         let last = store.take(10);
         assert!(!store.park(last[0], 25 * HOUR), "and only one of them");
+    }
+
+    #[test]
+    fn a_misconfiguration_is_reported_until_it_is_cleared() {
+        let mut store = store();
+        store.note(Misconfigured::NotListedFrontend, HOUR);
+        store.note(Misconfigured::NotListedFrontend, 2 * HOUR);
+        assert_eq!(
+            store.misconfigured(),
+            Some(MisconfiguredSince {
+                why: Misconfigured::NotListedFrontend,
+                since: HOUR,
+            }),
+            "since the first time it was seen"
+        );
+
+        store.clear_misconfigured();
+        assert_eq!(store.misconfigured(), None);
     }
 
     #[test]
@@ -1599,8 +1735,8 @@ mod tests {
 
         assert_eq!(
             store.next_due(),
-            Some(2 * MINUTE),
-            "still on II's timetable"
+            Some(MINUTE),
+            "due by the expiry of the window it was deferred in"
         );
         store.promote(2 * MINUTE);
         let batch = store.take(1);
@@ -1643,7 +1779,7 @@ mod tests {
         let mut store = store();
         assert_eq!(store.next_due(), None);
 
-        store.add(alice(), note("one", Some("k"), None), MINUTE, ROOMY, 0);
+        store.add(alice(), note("one", Some("k"), None), HOUR, ROOMY, 0);
         assert_eq!(store.next_due(), Some(0), "waiting, so now");
 
         let entry = store.take(1).pop().unwrap();

@@ -5,21 +5,34 @@ use super::ii;
 use super::store::{Entry, Event, Store};
 use std::collections::HashMap;
 
+/// How long a batch the application's configuration refused waits before it is
+/// tried again. Only its operator can fix that, so a call every coalesce window
+/// would spend cycles on the same answer until they do.
+pub const MISCONFIGURED_RETRY_NS: u64 = 60 * 1_000_000_000;
+
 #[derive(Clone, Debug)]
 pub enum Outcome {
     /// Sent, with whatever Internet Identity would not take.
     Answered(Vec<ii::NotAccepted>),
     /// The batch was too large, and nothing in it was enqueued.
     TooMany(usize),
-    /// The origin does not publish this canister as one of its senders.
+    /// The application does not publish this canister as one of its senders.
     NotAuthorized,
+    /// The application at the derivation origin does not list the frontend
+    /// among its alternative origins.
+    FrontendNotListed,
     /// The call itself failed.
     Unreachable,
 }
 
-pub fn arg(origin: &str, batch: &[Entry]) -> ii::SendNotificationArg {
+pub fn arg(
+    origin: &str,
+    derivation_origin: Option<&str>,
+    batch: &[Entry],
+) -> ii::SendNotificationArg {
     ii::SendNotificationArg {
         origin: origin.to_string(),
+        derivation_origin: derivation_origin.map(str::to_string),
         notifications: batch
             .iter()
             .map(|entry| ii::Notification {
@@ -34,8 +47,11 @@ pub fn arg(origin: &str, batch: &[Entry]) -> ii::SendNotificationArg {
 
 /// Applies an outcome to the batch that produced it.
 pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
+    use ii::NotAcceptedReason::*;
+    use Outcome::*;
+
     match outcome {
-        Outcome::Answered(not_accepted) => {
+        Answered(not_accepted) => {
             let refused: HashMap<u64, ii::NotAcceptedReason> = not_accepted
                 .iter()
                 .map(|entry| (entry.id, entry.reason))
@@ -47,7 +63,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
                         store.record_for(&entry, Event::Accepted, 1);
                         store.settle(&entry);
                     }
-                    Some(ii::NotAcceptedReason::Deferred { retry_after }) => {
+                    Some(Deferred { retry_after }) => {
                         store.record_for(&entry, Event::Deferred, 1);
                         store.defer(entry, *retry_after);
                     }
@@ -62,7 +78,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
             }
         }
 
-        Outcome::Unreachable => {
+        Unreachable => {
             for entry in batch {
                 if !store.park(entry, now) {
                     store.record_for(&entry, Event::Dropped, 1);
@@ -70,11 +86,44 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
             }
         }
 
-        Outcome::TooMany(_) | Outcome::NotAuthorized => {
+        TooMany(_) => {
             for entry in batch {
                 store.requeue(entry, now);
             }
         }
+
+        // Nothing was enqueued, and nothing will be until the application's
+        // configuration changes: later, without spending the second attempt.
+        NotAuthorized | FrontendNotListed => {
+            for entry in batch {
+                store.defer(entry, now + MISCONFIGURED_RETRY_NS);
+            }
+        }
+    }
+}
+
+/// Whether Internet Identity accepted any notification of the batch, which is
+/// what confirms the application's configuration. It answers with every entry
+/// deferred while it is still fetching the application's sender list, which
+/// confirms nothing.
+pub fn has_accepted(batch: &[Entry], not_accepted: &[ii::NotAccepted]) -> bool {
+    batch
+        .iter()
+        .any(|entry| !not_accepted.iter().any(|refused| refused.id == entry.id))
+}
+
+/// What Internet Identity's answer to a send means for the batch.
+pub fn outcome_of(result: ii::SendNotificationResult) -> Outcome {
+    use ii::SendNotificationError::*;
+
+    match result {
+        Ok(response) => Outcome::Answered(response.not_accepted),
+        Err(error) => match error {
+            TooManyNotifications { limit } => Outcome::TooMany(limit as usize),
+            NoSuchSender => Outcome::NotAuthorized,
+            NoSuchFrontend => Outcome::FrontendNotListed,
+            InternalCanisterError(_) => Outcome::Unreachable,
+        },
     }
 }
 
