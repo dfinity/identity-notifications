@@ -9,7 +9,7 @@ back, and the delivery metrics. For Motoko, see
 
 ```toml
 [dependencies]
-identity-notifications = "0.1"
+identity-notifications = "0.2"
 ```
 
 ```rust
