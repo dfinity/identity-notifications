@@ -2,7 +2,8 @@
 //!
 //! There is a main channel everyone is put in on their first sign-in, and
 //! public channels anyone can create, join and leave. Every message notifies
-//! the channel's other members, except one whose page shows that channel.
+//! the channel's other members. One whose page shows that channel is notified
+//! 30 seconds later, unless they read the message first.
 //! Each member has one notification per channel, which the newest message
 //! replaces, and a read position there that every device of theirs counts
 //! unread messages from. Channels are deleted a day after they are created,
