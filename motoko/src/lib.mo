@@ -3,6 +3,7 @@ import List "mo:core/List";
 import Nat "mo:core/Nat";
 import Nat64 "mo:core/Nat64";
 import Principal "mo:core/Principal";
+import Set "mo:core/Set";
 import Text "mo:core/Text";
 import Time "mo:core/Time";
 import Timer "mo:core/Timer";
@@ -72,6 +73,11 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
   /// that came back believing one was armed would never arm another.
   transient var armed : ?(Timer.TimerId, Time.Time) = null;
   transient var flushing : Bool = false;
+
+  /// The recipients of the batch out with Internet Identity, less any the app
+  /// resumed since it went out: a refusal in its answer pauses only these.
+  /// Only one batch is out at a time, and an upgrade waits for its answer.
+  transient let recipientsOut = Set.empty<Principal>();
   transient var senderOverride : ?Principal = null;
 
   /// Errors waiting for `onError`, oldest first, and whether a timer is set
@@ -165,11 +171,18 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
             case (?pending) (state.outbox.pendingDueAt(pending), state.outbox.iiHoldUntil(pending));
             case null (null, null)
           };
+          // It goes out when its delay is up, or sooner where a resend keeps
+          // an earlier time, and expires its lifetime after that. A hold from
+          // Internet Identity moves when it goes, not when it expires.
+          let goesOutAt = switch pendingDueAt {
+            case (?pending) Int.max(Int.min(pending, now + delay), now);
+            case null now + delay
+          };
           let added = state.outbox.add(
             recipient,
             notification,
             keylessId,
-            now + lifetime,
+            goesOutAt + lifetime,
             config.capacityBytes,
             now
           );
@@ -214,7 +227,8 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
     /// knows the recipient is back, such as when they sign in. Does nothing
     /// for a recipient who is not paused.
     public func resume(recipient : Principal) {
-      state.outbox.resume(recipient)
+      state.outbox.resume(recipient);
+      recipientsOut.remove(Principal.compare, recipient)
     };
 
     /// This notification no longer needs anyone's attention. One Internet
@@ -462,6 +476,8 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
     // Nothing is sendable yet: a parked entry still has its turn coming.
     if (batch.size() == 0) return arm<system>();
 
+    recipientsOut.clear();
+    for (entry in batch.values()) recipientsOut.add(Principal.compare, entry.recipient);
     flushing := true;
     let outcome = try {
       Flush.outcomeOf(
@@ -492,8 +508,10 @@ mixin<system>(state : State.State, onError : ?(Types.ErrorSeen -> ())) {
       batch,
       outcome,
       answeredAt,
-      recordError
+      recordError,
+      func(recipient) = recipientsOut.contains(Principal.compare, recipient)
     );
+    recipientsOut.clear();
     arm<system>()
   };
 

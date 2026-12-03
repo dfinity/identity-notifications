@@ -246,10 +246,16 @@ pub fn send(recipient: Principal, notification: Notification) {
         let pending = key.as_deref().map(|key| ids::keyed(recipient, key));
         let pending_due_at = pending.and_then(|id| store.pending_due_at(id));
         let ii_hold_until = pending.and_then(|id| store.ii_hold_until(id));
+        // It goes out when its delay is up, or sooner where a resend keeps an
+        // earlier time, and expires its lifetime after that. A hold from
+        // Internet Identity moves when it goes, not when it expires.
+        let goes_out_at = pending_due_at.map_or(now.saturating_add(delay), |pending_due_at| {
+            pending_due_at.min(now.saturating_add(delay)).max(now)
+        });
         let added = store.add(
             recipient,
             notification,
-            now.saturating_add(lifetime),
+            goes_out_at.saturating_add(lifetime),
             config.capacity_bytes as u64,
             now,
         );

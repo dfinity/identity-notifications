@@ -20,7 +20,7 @@ use ic_stable_structures::storable::{Bound, Storable};
 use ic_stable_structures::{BTreeMap, DefaultMemoryImpl, StableCell};
 use minicbor::{Decode, Encode};
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 pub type Memory = VirtualMemory<DefaultMemoryImpl>;
 
@@ -331,6 +331,11 @@ pub struct Store {
     /// Errors waiting for the app's handler, oldest first.
     reports: VecDeque<ErrorSeen>,
     pauses: Pauses,
+    /// The recipients of the batch out with Internet Identity, less any the
+    /// app resumed since it went out: a refusal in its answer pauses only
+    /// these. Only one batch is out at a time, and an upgrade waits for its
+    /// answer, so this is not kept across one.
+    recipients_out: BTreeSet<Principal>,
 }
 
 /// One occurrence of an error, before it is merged into the recent ones.
@@ -412,6 +417,7 @@ impl Store {
             next_unkeyed_notification_id: ids::keyless(now),
             reports: VecDeque::new(),
             pauses: Pauses::new(pauses, MAX_PAUSES),
+            recipients_out: BTreeSet::new(),
         }
     }
 
@@ -550,15 +556,21 @@ impl Store {
         self.pauses.num_pauses()
     }
 
-    /// Ends the recipient's pause.
+    /// Ends the recipient's pause, and keeps a refusal in the answer to the
+    /// batch out now from starting another.
     pub fn resume(&mut self, recipient: Principal) {
         self.pauses.resume(recipient);
+        self.recipients_out.remove(&recipient);
+    }
+
+    /// The batch out with Internet Identity has its answer applied.
+    pub fn end_batch(&mut self) {
+        self.recipients_out.clear();
     }
 
     /// Makes a notification that is not with Internet Identity yet due at
-    /// `due_at`, and no later than its expiry: waiting where that is not after
-    /// `now`, else parked as a retry is, so the flush that wakes for parked
-    /// entries sends it then.
+    /// `due_at`: waiting where that is not after `now`, else parked as a retry
+    /// is, so the flush that wakes for parked entries sends it then.
     pub fn reschedule(&mut self, id: NotificationId, due_at: u64, now: u64) {
         let Some((slot, mut entry)) = self.entry_of(id) else {
             return;
@@ -566,7 +578,7 @@ impl Store {
         if slot.kind != keys::WAITING && slot.kind != keys::PARKED {
             return;
         }
-        entry.due_at = due_at.min(entry.expires_at);
+        entry.due_at = due_at;
         if entry.due_at <= now {
             self.place(entry, keys::WAITING, entry.expires_at);
         } else {
@@ -628,6 +640,7 @@ impl Store {
     /// A batch, in weighted cycles: `WEIGHTS[lane]` per lane per cycle, an
     /// empty lane donating its turns, soonest expiry leading its lane.
     pub fn take(&mut self, count: usize) -> Vec<Entry> {
+        self.recipients_out.clear();
         let mut taken = Vec::new();
         let mut cursors: Vec<Option<EntryKey>> = (0..LANES)
             .map(|lane| Some(EntryKey::lane_start(lane)))
@@ -651,6 +664,7 @@ impl Store {
                     {
                         Some((_, Row::Entry(entry))) => {
                             self.place(entry, keys::SENDING, 0);
+                            self.recipients_out.insert(entry.recipient);
                             taken.push(entry);
                             progressed = true;
                         }
@@ -710,11 +724,14 @@ impl Store {
 
     /// Internet Identity cannot reach the recipient: they are paused, and this
     /// notification is given up on. One the app dismissed is retired, and its
-    /// cancellation is no drop.
-    /// The refusal is about the recipient, so they are paused even where a
-    /// resend has since replaced the notification, which then stands.
+    /// cancellation is no drop. The refusal is about the recipient, so they
+    /// are paused even where a resend has since replaced the notification,
+    /// which then stands, and not where the app resumed them while the batch
+    /// was out.
     pub fn refuse(&mut self, entry: Entry, now: u64) {
-        self.pauses.refuse(entry.recipient, now);
+        if self.recipients_out.contains(&entry.recipient) {
+            self.pauses.refuse(entry.recipient, now);
+        }
         if !self.is_out_with_batch(entry.id) {
             return;
         }

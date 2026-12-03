@@ -84,9 +84,12 @@ impl World {
             .map(|key| identity_notifications::internal::ids::keyed(to, key));
         let pending_due_at = pending.and_then(|id| self.store.pending_due_at(id));
         let ii_hold_until = pending.and_then(|id| self.store.ii_hold_until(id));
+        let goes_out_at = pending_due_at.map_or(now + delay, |pending_due_at| {
+            pending_due_at.min(now + delay).max(now)
+        });
         let added = self
             .store
-            .add(to, notification, now + lifetime, CAPACITY, now);
+            .add(to, notification, goes_out_at + lifetime, CAPACITY, now);
         if let Some(id) = added {
             match pending_due_at {
                 Some(pending_due_at) => self.store.reschedule(
@@ -455,6 +458,96 @@ fn a_short_lived_resend_does_not_lose_iis_retry_time_for_a_later_one() {
     assert_eq!(world.store.next_due(), Some(retry_after));
     assert_eq!(world.flush(retry_after - 1).sent, 0, "held");
     assert_eq!(world.flush(retry_after).accepted, 1);
+}
+
+#[test]
+fn the_expiry_counts_from_when_a_held_notification_goes_out() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let held_with = |delay_minutes: u64, expiry_minutes: u64| Notification {
+        delay: Some(Duration::from_secs(delay_minutes * 60)),
+        expires_in: Some(Duration::from_secs(expiry_minutes * 60)),
+        ..message("m", None)
+    };
+
+    world.send(user(0), held_with(30, 5), HOUR);
+    world.send(user(0), held_with(30, 60), HOUR + MINUTE);
+
+    assert_eq!(world.store.next_due(), Some(HOUR + 30 * MINUTE));
+    assert_eq!(world.flush(HOUR + 30 * MINUTE - 1).sent, 0, "still held");
+    let batch = take_batch(&mut world, HOUR + 30 * MINUTE);
+    assert_eq!(batch.len(), 1);
+    assert_eq!(
+        batch[0].expires_at,
+        HOUR + 90 * MINUTE,
+        "60 minutes from minute 30"
+    );
+}
+
+#[test]
+fn a_resend_that_goes_sooner_expires_from_then() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let held_with = |delay_minutes: u64, expiry_minutes: u64| Notification {
+        delay: Some(Duration::from_secs(delay_minutes * 60)),
+        expires_in: Some(Duration::from_secs(expiry_minutes * 60)),
+        ..message("m", None)
+    };
+
+    world.send(user(0), held_with(30, 60), HOUR);
+    world.send(user(0), held_with(5, 10), HOUR + MINUTE);
+
+    assert_eq!(world.store.next_due(), Some(HOUR + 6 * MINUTE));
+    let batch = take_batch(&mut world, HOUR + 6 * MINUTE);
+    assert_eq!(batch.len(), 1);
+    assert_eq!(
+        batch[0].expires_at,
+        HOUR + 16 * MINUTE,
+        "10 minutes from minute 6"
+    );
+}
+
+/// Refused once, then sent again once the pause is over and out with a batch
+/// when the app does or does not resume the recipient, before Internet
+/// Identity's refusal is applied. Answers whether they are paused after.
+fn refused_again_after(resume: bool) -> (World, bool) {
+    use identity_notifications::internal::pauses::FIRST_PAUSE_NS;
+
+    let mut world = World::new(10);
+    world.no_channel(user(0));
+    world.send(user(0), message("m", None), HOUR);
+    world.flush(HOUR);
+
+    let later = HOUR + FIRST_PAUSE_NS;
+    world.send(user(0), message("m", None), later);
+    let batch = take_batch(&mut world, later);
+    if resume {
+        world.store.resume(user(0));
+    }
+    let outcome = answered(&batch, ii::NotAcceptedReason::NoChannel);
+    flush::apply(&mut world.store, batch, outcome, later + 1);
+
+    let is_paused = world.store.is_paused(user(0), later + 2);
+    (world, is_paused)
+}
+
+#[test]
+fn a_resume_while_the_batch_is_out_outlasts_its_refusal() {
+    let (mut world, is_paused) = refused_again_after(true);
+    assert!(!is_paused);
+
+    world.send(user(0), message("m", None), HOUR + 20 * MINUTE);
+    assert_eq!(world.store.backlog(), 1, "queued");
+    assert_eq!(world.dropped(), 2, "both refused notifications dropped");
+}
+
+#[test]
+fn a_refusal_without_a_resume_pauses_again() {
+    let (mut world, is_paused) = refused_again_after(false);
+    assert!(is_paused);
+
+    world.send(user(0), message("m", None), HOUR + 20 * MINUTE);
+    assert_eq!(world.store.backlog(), 0, "not queued");
 }
 
 #[test]

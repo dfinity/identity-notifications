@@ -67,6 +67,10 @@ func send(w : World, to : Principal, note : Types.Notification, now : Int) {
     case (?duration) Time.toNanoseconds(duration);
     case null RETENTION
   };
+  let delay = switch (note.delay) {
+    case (?duration) Time.toNanoseconds(duration);
+    case null 0
+  };
   if (w.outbox.isPaused(to, now)) return w.pipeline.record(now, #paused, 1);
   w.pipeline.record(now, #queued, 1);
   let pending = switch (note.key) {
@@ -77,17 +81,24 @@ func send(w : World, to : Principal, note : Types.Notification, now : Int) {
     case (?id) (w.outbox.pendingDueAt(id), w.outbox.iiHoldUntil(id));
     case null (null, null)
   };
-  switch (w.outbox.add(to, note, 0, now + lifetime, CAPACITY, now)) {
+  let goesOutAt = switch pendingDueAt {
+    case (?due) Int.max(Int.min(due, now + delay), now);
+    case null now + delay
+  };
+  switch (w.outbox.add(to, note, 0, goesOutAt + lifetime, CAPACITY, now)) {
     case (?{ id }) switch pendingDueAt {
       case (?due) {
         let floor = switch iiHoldUntil { case (?hold) hold; case null 0 };
-        w.outbox.reschedule(id, Int.max(Int.min(due, now), floor), now)
+        w.outbox.reschedule(id, Int.max(Int.min(due, now + delay), floor), now)
       };
-      case null {}
+      case null if (delay > 0) w.outbox.reschedule(id, now + delay, now)
     };
     case null {}
   }
 };
+
+/// Every recipient of a batch is still one a refusal pauses: nobody resumed.
+func everyoneOut(_ : Principal) : Bool = true;
 
 /// What `Flush.apply` reports, which these scenarios do not look at.
 func noErrors(_ : Types.ErrorKind, _ : Metrics.Occurrence) {};
@@ -136,7 +147,7 @@ func flush(w : World, now : Int) : { sent : Nat; accepted : Nat } {
   );
 
   let notAccepted = refused.concat(deferrals);
-  Flush.apply(w.outbox, w.pipeline, batch, #answered(notAccepted), now, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, #answered(notAccepted), now, noErrors, everyoneOut);
   { sent = batch.size(); accepted = batch.size() - notAccepted.size() }
 };
 
@@ -351,7 +362,7 @@ do {
   reachable(w, user(0));
   send(w, user(0), message("m", null, null), HOUR);
   w.outbox.promote(HOUR);
-  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, noErrors);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, noErrors, everyoneOut);
 
   send(w, user(0), message("m", null, null), HOUR + 1);
 
@@ -376,7 +387,7 @@ do {
 
   send(w, user(0), { message("m", null, null) with body = ?"newer" }, HOUR + 1);
   let retryAfter = HOUR + MINUTE;
-  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #Deferred { retry_after = Int.abs(retryAfter).toNat64() }), HOUR + 2, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #Deferred { retry_after = Int.abs(retryAfter).toNat64() }), HOUR + 2, noErrors, everyoneOut);
 
   assert w.outbox.backlog() == 1;
   assert w.outbox.nextDue() == ?retryAfter;
@@ -397,7 +408,7 @@ do {
   let batch = w.outbox.take(10);
 
   send(w, user(0), message("m", null, null), HOUR + 1);
-  Flush.apply(w.outbox, w.pipeline, batch, #notAuthorized, HOUR + 2, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, #notAuthorized, HOUR + 2, noErrors, everyoneOut);
 
   assert w.outbox.nextDue() == ?(HOUR + 2 + Flush.MISCONFIGURED_RETRY);
   assert flush(w, HOUR + 3).sent == 0
@@ -413,7 +424,7 @@ do {
   let batch = w.outbox.take(10);
 
   send(w, user(0), message("m", null, null), HOUR + 1);
-  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #NoChannel), HOUR + 2, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #NoChannel), HOUR + 2, noErrors, everyoneOut);
 
   assert w.outbox.isPaused(user(0), HOUR + 2);
   assert w.outbox.backlog() == 1;
@@ -429,7 +440,7 @@ do {
   w.outbox.promote(HOUR);
   let batch = w.outbox.take(10);
   let retryAfter = HOUR + 20 * MINUTE;
-  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #Deferred { retry_after = Int.abs(retryAfter).toNat64() }), HOUR, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #Deferred { retry_after = Int.abs(retryAfter).toNat64() }), HOUR, noErrors, everyoneOut);
 
   send(w, user(0), lasting(10), HOUR + 1);
   send(w, user(0), lasting(60), HOUR + 2);
@@ -439,13 +450,92 @@ do {
   assert flush(w, retryAfter).accepted == 1
 };
 
+// The expiry counts from when a held notification goes out: held 30 minutes
+// with 5 to live, then sent again at minute 1 held 30 with 60 to live, it
+// goes at minute 30 and not before.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  func heldWith(delayMinutes : Nat, expiryMinutes : Nat) : Types.Notification = {
+    message("m", null, ?#minutes(expiryMinutes)) with delay = ?#minutes(delayMinutes)
+  };
+
+  send(w, user(0), heldWith(30, 5), HOUR);
+  send(w, user(0), heldWith(30, 60), HOUR + MINUTE);
+
+  assert w.outbox.nextDue() == ?(HOUR + 30 * MINUTE);
+  assert flush(w, HOUR + 30 * MINUTE - 1).sent == 0;
+  switch (w.outbox.entryOf(Ids.keyed(user(0), "m"))) {
+    case (?entry) assert entry.expiresAt == HOUR + 90 * MINUTE;
+    case null assert false
+  };
+  let flushed = flush(w, HOUR + 30 * MINUTE);
+  assert flushed.sent == 1 and flushed.accepted == 1
+};
+
+// A resend that goes sooner expires its own lifetime from then: held 30
+// minutes, then sent again at minute 1 held 5 with 10 to live, it goes at
+// minute 6 and expires at minute 16.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  func heldWith(delayMinutes : Nat, expiryMinutes : Nat) : Types.Notification = {
+    message("m", null, ?#minutes(expiryMinutes)) with delay = ?#minutes(delayMinutes)
+  };
+
+  send(w, user(0), heldWith(30, 60), HOUR);
+  send(w, user(0), heldWith(5, 10), HOUR + MINUTE);
+
+  assert w.outbox.nextDue() == ?(HOUR + 6 * MINUTE);
+  switch (w.outbox.entryOf(Ids.keyed(user(0), "m"))) {
+    case (?entry) assert entry.expiresAt == HOUR + 16 * MINUTE;
+    case null assert false
+  };
+  assert flush(w, HOUR + 6 * MINUTE).accepted == 1
+};
+
+// Refused once, sent again once the pause is over, and refused again with the
+// recipient resumed, or not, while the batch was out.
+func refusedAgainAfter(isResumed : Bool) : (World, Bool) {
+  let w = world(10);
+  noChannel(w, user(0));
+  send(w, user(0), message("m", null, null), HOUR);
+  ignore flush(w, HOUR);
+
+  let later = HOUR + Pauses.FIRST_PAUSE;
+  send(w, user(0), message("m", null, null), later);
+  w.outbox.promote(later);
+  let batch = w.outbox.take(10);
+  if (isResumed) w.outbox.resume(user(0));
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #NoChannel), later + 1, noErrors, func(_) = not isResumed);
+  (w, w.outbox.isPaused(user(0), later + 2))
+};
+
+// A resume while the batch is out outlasts its refusal: the next send is
+// queued.
+do {
+  let (w, isPaused) = refusedAgainAfter(true);
+  assert not isPaused;
+  send(w, user(0), message("m", null, null), HOUR + 20 * MINUTE);
+  assert w.outbox.backlog() == 1;
+  assert totals(w).dropped == 2
+};
+
+// Without a resume, the refusal pauses the recipient again.
+do {
+  let (w, isPaused) = refusedAgainAfter(false);
+  assert isPaused;
+  send(w, user(0), message("m", null, null), HOUR + 20 * MINUTE);
+  assert w.outbox.backlog() == 0
+};
+
 // A resend still shortens the retry after a failed call.
 do {
   let w = world(10);
   reachable(w, user(0));
   send(w, user(0), message("m", null, null), HOUR);
   w.outbox.promote(HOUR);
-  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #callFailed("unreachable"), HOUR, noErrors);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #callFailed("unreachable"), HOUR, noErrors, everyoneOut);
 
   send(w, user(0), message("m", null, null), HOUR + 1);
 
@@ -564,7 +654,7 @@ do {
 
   w.outbox.promote(HOUR);
   let batch = w.outbox.take(10);
-  Flush.apply(w.outbox, w.pipeline, batch, #tooMany(4), HOUR, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, #tooMany(4), HOUR, noErrors, everyoneOut);
 
   assert w.outbox.backlog() == 10;
 
@@ -591,7 +681,7 @@ do {
     case (#frontendNotListed) {};
     case _ assert false
   };
-  Flush.apply(w.outbox, w.pipeline, batch, outcome, HOUR, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, outcome, HOUR, noErrors, everyoneOut);
 
   assert w.outbox.backlog() == 3;
   assert totals(w).dropped == 0;
@@ -609,13 +699,13 @@ do {
   send(w, user(0), message("m", null, null), HOUR);
 
   w.outbox.promote(HOUR);
-  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, noErrors);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, noErrors, everyoneOut);
   assert w.outbox.backlog() == 1;
   assert flush(w, HOUR + 2_000_000_000).sent == 0;
 
   let later = HOUR + Flush.MISCONFIGURED_RETRY;
   w.outbox.promote(later);
-  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, later, noErrors);
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, later, noErrors, everyoneOut);
   assert w.outbox.backlog() == 1;
   assert totals(w).dropped == 0
 };
@@ -675,7 +765,7 @@ do {
 
   w.outbox.promote(HOUR);
   let batch = w.outbox.take(10);
-  Flush.apply(w.outbox, w.pipeline, batch, #callFailed("unreachable"), HOUR, noErrors);
+  Flush.apply(w.outbox, w.pipeline, batch, #callFailed("unreachable"), HOUR, noErrors, everyoneOut);
 
   assert w.outbox.backlog() == 1;
   assert flush(w, HOUR + 60).sent == 0;
@@ -690,7 +780,7 @@ do {
   w.outbox.promote(HOUR);
   let reported = List.empty<Types.ErrorKind>();
 
-  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, func(kind, _) = reported.add(kind));
+  Flush.apply(w.outbox, w.pipeline, w.outbox.take(10), #notAuthorized, HOUR, func(kind, _) = reported.add(kind), everyoneOut);
 
   assert reported.toArray() == [#expiredUnsent];
   assert w.outbox.backlog() == 0;

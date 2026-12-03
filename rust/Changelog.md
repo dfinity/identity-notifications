@@ -100,7 +100,7 @@
   `Content::body`, `opt text` in the candid, so a worker passes no body rather
   than an empty one.
 * Breaking change: `Notification::expires_at`, an instant, is now
-  `expires_in`, a `std::time::Duration` from when the notification is sent.
+  `expires_in`, a `std::time::Duration` from when the notification goes out.
   Unset is the default hour, less than five minutes is raised to five
   minutes, and more than a day is cut to a day.
 * Metadata nested more than 8 deep is dropped on its own, and the rest of the
@@ -117,7 +117,7 @@
   for the app's operators alone.
 * A notification can be held before it goes out: `Notification::delay`, a
   `Duration` counted from the send, parks it until then, and `dismiss` deletes
-  it while it is held. An app uses it to give a recipient who is looking at the
+  it while it is held. Its `expires_in` counts from when it goes out. An app uses it to give a recipient who is looking at the
   app time to read a message before their other devices are notified. More
   than an hour is cut to an hour, counted as `ErrorKind::DelayTooLong`. A
   resend under the same key before it goes out replaces the content and goes

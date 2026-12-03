@@ -38,19 +38,19 @@ module {
     key : ?Text;
     /// `null` is `#normal`.
     urgency : ?Urgency;
-    /// How long this notification is worth showing, from when it is sent.
+    /// How long this notification is worth showing, from when it goes out:
+    /// after its `delay`, where it has one.
     /// `null` is Internet Identity's default retention of an hour. Less than
     /// five minutes is raised to five minutes, and more than the day it keeps
     /// one for is cut to a day.
     expiresIn : ?Time.Duration;
-    /// How long to hold it before it goes out, from when it is sent: the time
-    /// a recipient who is looking at the app has to read and dismiss it, so
-    /// their other devices are not notified of what they saw. `dismiss`
-    /// deletes it while it is held. `null` sends it at once. More than an hour
-    /// is cut to an hour. The expiry still counts from the send, so a delay
-    /// longer than `expiresIn` leaves nothing to send. Sending again with the
-    /// same key before it goes out replaces its content at once, and it goes
-    /// out at the earlier of the time it had and the new send's delay: a
+    /// How long to hold it before it goes out, from when it is sent: the time a
+    /// recipient who is looking at the app has to read and dismiss it, so their
+    /// other devices are not notified of what they saw. `dismiss` deletes it
+    /// while it is held. `null` sends it at once. More than an hour is cut to
+    /// an hour. `expiresIn` counts from when it goes out. Sending again with
+    /// the same key before it goes out replaces its content at once, and it
+    /// goes out at the earlier of the time it had and the new send's delay: a
     /// resend never postpones it.
     delay : ?Time.Duration;
     /// Which funnel to count this notification in, on top of the hour it was

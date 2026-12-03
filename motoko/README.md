@@ -157,8 +157,8 @@ conversation or regaining focus reports at once. The window is the interval
 plus the time a call takes to land, with some slack; a longer one only means
 more sends wait out the delay after someone leaves. The delay is how long
 someone can look away before their other devices are notified, and must
-exceed the time the page takes to show a message and record it read. Pick
-`expiresIn` longer than the delay: it counts from the send.
+exceed the time the page takes to show a message and record it read.
+`expiresIn` counts from when the notification goes out, after the delay.
 
 ## Upgrades
 

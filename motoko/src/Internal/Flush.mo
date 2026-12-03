@@ -55,14 +55,17 @@ module {
     )
   };
 
-  /// Applies an outcome to the batch that produced it.
+  /// Applies an outcome to the batch that produced it. `isOut` says whether a
+  /// recipient of the batch is still one a refusal pauses: the app resumed
+  /// none of them since it went out.
   public func apply(
     outbox : Outbox.State,
     pipeline : Metrics.State,
     batch : [Outbox.Entry],
     outcome : Outcome,
     now : Time.Time,
-    onError : OnError
+    onError : OnError,
+    isOut : Principal -> Bool
   ) {
     switch outcome {
       case (#answered(notAccepted)) {
@@ -89,11 +92,11 @@ module {
             // again.
             case (?#NoSuchRecipient) {
               onError(#noSuchRecipient, Metrics.forRecipient(entry.recipient, "refused: no such recipient"));
-              countSome(pipeline, entry, outbox.refuse(entry, now))
+              countSome(pipeline, entry, outbox.refuse(entry, now, isOut(entry.recipient)))
             };
             case (?#NoChannel) {
               onError(#noChannel, Metrics.forRecipient(entry.recipient, "refused: no channel"));
-              countSome(pipeline, entry, outbox.refuse(entry, now))
+              countSome(pipeline, entry, outbox.refuse(entry, now, isOut(entry.recipient)))
             }
           }
         }

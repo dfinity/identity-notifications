@@ -268,9 +268,10 @@ module {
   /// notification is given up on, and what that comes to is the caller's to
   /// count. One the app dismissed is retired, and its cancellation is no
   /// drop. The refusal is about the recipient, so they are paused even where
-  /// a resend has since replaced the notification, which then stands.
-  public func refuse(self : State, entry : Entry, now : Time.Time) : ?Metrics.Event {
-    self.pauses.refuse(entry.recipient, now);
+  /// a resend has since replaced the notification, which then stands, unless
+  /// the app resumed them while the batch was out: `isStillOut` is false.
+  public func refuse(self : State, entry : Entry, now : Time.Time, isStillOut : Bool) : ?Metrics.Event {
+    if (isStillOut) self.pauses.refuse(entry.recipient, now);
     if (not isOutWithBatch(self, entry.id)) return null;
     if (entry.dismissed) {
       retire(self, entry);
@@ -360,14 +361,12 @@ module {
   };
 
   /// Makes a notification that is not with Internet Identity yet due at
-  /// `dueAt`, and no later than its expiry: waiting where that is not after
-  /// `now`, else parked as a retry is, so the flush that wakes for parked
-  /// entries sends it then.
+  /// `dueAt`: waiting where that is not after `now`, else parked as a retry
+  /// is, so the flush that wakes for parked entries sends it then.
   public func reschedule(self : State, id : Nat64, dueAt : Time.Time, now : Time.Time) {
     let ?entry = self.entries.get(Nat64.compare, id) else return;
     if (isOutWithBatch(self, id) or not queued(entry.stage)) return;
-    let at = Int.min(dueAt, entry.expiresAt);
-    if (at <= now) place(self, entry, #waiting, at) else place(self, entry, #parked, at)
+    if (dueAt <= now) place(self, entry, #waiting, dueAt) else place(self, entry, #parked, dueAt)
   };
 
   /// Returns parked entries to their lanes once they are due.

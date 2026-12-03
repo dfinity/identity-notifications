@@ -124,6 +124,7 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
             }
         }
     }
+    store.end_batch();
 }
 
 /// A call that failed as a whole: counted once, and every notification in it
