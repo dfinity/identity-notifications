@@ -43,3 +43,9 @@ notifications::send(
 
 Same surface, same behaviour. See [Releasing.md](Releasing.md) for how each is
 released.
+
+To see it working, sign in to the [notification
+chat](https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net), a chat in channels that
+notifies everyone in a channel of each message, with its own service worker
+showing the notifications and taking replies. Its code is the Rust example,
+[`rust/examples/chat`](rust/examples/chat).

@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- resizes-content: on Android the keyboard shrinks the layout, so the
+         composer stays above it; iOS is handled in main.ts. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>Notification chat</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/32.png" />
+    <link rel="apple-touch-icon" href="/icons/180.png" />
+    <!-- iOS shows a blank white screen at launch without an image for the
+         device's exact screen size. -->
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1320x2868.png"
+      media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2868x1320.png"
+      media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1260x2736.png"
+      media="(device-width: 420px) and (device-height: 912px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2736x1260.png"
+      media="(device-width: 420px) and (device-height: 912px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1206x2622.png"
+      media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2622x1206.png"
+      media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1290x2796.png"
+      media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2796x1290.png"
+      media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1179x2556.png"
+      media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2556x1179.png"
+      media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1284x2778.png"
+      media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2778x1284.png"
+      media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1170x2532.png"
+      media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2532x1170.png"
+      media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1125x2436.png"
+      media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2436x1125.png"
+      media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1242x2688.png"
+      media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2688x1242.png"
+      media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/828x1792.png"
+      media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1792x828.png"
+      media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1242x2208.png"
+      media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2208x1242.png"
+      media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/750x1334.png"
+      media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1334x750.png"
+      media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/640x1136.png"
+      media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1136x640.png"
+      media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2064x2752.png"
+      media="(device-width: 1032px) and (device-height: 1376px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2752x2064.png"
+      media="(device-width: 1032px) and (device-height: 1376px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2048x2732.png"
+      media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2732x2048.png"
+      media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1668x2420.png"
+      media="(device-width: 834px) and (device-height: 1210px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2420x1668.png"
+      media="(device-width: 834px) and (device-height: 1210px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1668x2388.png"
+      media="(device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2388x1668.png"
+      media="(device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1640x2360.png"
+      media="(device-width: 820px) and (device-height: 1180px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2360x1640.png"
+      media="(device-width: 820px) and (device-height: 1180px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1668x2224.png"
+      media="(device-width: 834px) and (device-height: 1112px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2224x1668.png"
+      media="(device-width: 834px) and (device-height: 1112px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1620x2160.png"
+      media="(device-width: 810px) and (device-height: 1080px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2160x1620.png"
+      media="(device-width: 810px) and (device-height: 1080px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1488x2266.png"
+      media="(device-width: 744px) and (device-height: 1133px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2266x1488.png"
+      media="(device-width: 744px) and (device-height: 1133px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/1536x2048.png"
+      media="(device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/2048x1536.png"
+      media="(device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)"
+    />
+    <meta
+      name="theme-color"
+      content="#f6f7f9"
+      media="(prefers-color-scheme: light) and (min-width: 60rem)"
+    />
+    <meta
+      name="theme-color"
+      content="#14171c"
+      media="(prefers-color-scheme: dark) and (min-width: 60rem)"
+    />
+    <meta
+      name="theme-color"
+      content="#ffffff"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#0f1115"
+      media="(prefers-color-scheme: dark)"
+    />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <div id="app" class="app">
+      <nav class="rail" aria-label="App">
+        <button
+          id="rail-notify"
+          class="rail-btn"
+          type="button"
+          popovertarget="notify-menu"
+          hidden
+        >
+          <svg class="icon bell-on" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"
+            />
+          </svg>
+          <svg class="icon bell-off" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7M10.3 21a1.94 1.94 0 0 0 3.4 0M2 2l20 20"
+            />
+          </svg>
+          Alerts
+        </button>
+        <button
+          id="rail-stats"
+          class="rail-btn"
+          type="button"
+          popovertarget="stats-menu"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 3v18h18M7 15l4-4 3 3 5-6" />
+          </svg>
+          Stats
+        </button>
+        <div id="rail-actions" class="rail-actions"></div>
+      </nav>
+      <aside id="channels" class="channels" aria-label="Channels">
+        <div class="panel-head">
+          <h2>Channels</h2>
+          <button
+            id="create-open"
+            class="icon-btn"
+            type="button"
+            aria-label="New channel"
+            title="New channel"
+            aria-haspopup="dialog"
+            hidden
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+        </div>
+        <nav id="channel-list" class="channel-list" aria-busy="true">
+          <span class="sk sk-line w-45"></span>
+          <span class="sk sk-line w-60"></span>
+          <span class="sk sk-line w-40"></span>
+        </nav>
+      </aside>
+      <section id="chat" class="chat" aria-label="Conversation">
+        <header class="chat-header">
+          <div class="column header-row">
+            <button
+              id="channels-open"
+              class="icon-btn channels-open"
+              type="button"
+              aria-label="Channels"
+              aria-controls="channels"
+              aria-expanded="false"
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+              <span id="channels-dot" class="dot" hidden></span>
+            </button>
+            <div class="room">
+              <h1 class="room-name">
+                <span class="hash" aria-hidden="true">#</span
+                ><span id="room-name">main</span>
+              </h1>
+              <span id="people-summary" class="people-summary"
+                >Connecting…</span
+              >
+              <button
+                id="people-open"
+                class="people-open"
+                type="button"
+                aria-controls="people"
+                aria-expanded="false"
+              >
+                Connecting…
+              </button>
+            </div>
+            <div id="account-controls" class="account">
+              <button
+                id="install"
+                class="btn install"
+                type="button"
+                aria-label="Install app"
+                title="Install app"
+                hidden
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
+                </svg>
+                <span class="install-label">Install</span>
+              </button>
+              <button
+                id="account"
+                class="account-btn"
+                type="button"
+                popovertarget="account-menu"
+                hidden
+              >
+                <span id="me-avatar" class="avatar" aria-hidden="true"></span>
+                <span id="me" class="me"></span>
+                <svg
+                  class="icon chevron"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </button>
+              <button id="auth" class="btn" type="button" disabled>
+                Loading…
+              </button>
+            </div>
+            <button
+              id="channel-menu-btn"
+              class="icon-btn channel-menu-btn"
+              type="button"
+              popovertarget="channel-menu"
+              aria-label="Channel options"
+              aria-expanded="false"
+              title="Channel options"
+              hidden
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="timeline">
+          <div id="scroller" class="scroller">
+            <div id="messages" class="column messages" aria-busy="true">
+              <div class="skeleton" aria-hidden="true">
+                <div class="sk-group">
+                  <span class="sk sk-avatar"></span>
+                  <div class="sk-stack">
+                    <span class="sk sk-line w-20"></span>
+                    <span class="sk sk-bubble w-60"></span>
+                    <span class="sk sk-bubble w-40"></span>
+                  </div>
+                </div>
+                <div class="sk-group mine">
+                  <div class="sk-stack">
+                    <span class="sk sk-bubble w-45"></span>
+                  </div>
+                </div>
+                <div class="sk-group">
+                  <span class="sk sk-avatar"></span>
+                  <div class="sk-stack">
+                    <span class="sk sk-line w-25"></span>
+                    <span class="sk sk-bubble w-70"></span>
+                  </div>
+                </div>
+                <div class="sk-group mine">
+                  <div class="sk-stack">
+                    <span class="sk sk-bubble w-35"></span>
+                    <span class="sk sk-bubble w-55"></span>
+                  </div>
+                </div>
+              </div>
+              <p class="visually-hidden">Loading messages…</p>
+            </div>
+          </div>
+          <button id="jump" class="jump" type="button" hidden>
+            New messages
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12l7 7 7-7" />
+            </svg>
+          </button>
+        </div>
+
+        <footer class="composer-bar">
+          <div class="column">
+            <div id="offer" class="offer" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"
+                />
+              </svg>
+              <p id="offer-text" class="offer-text"></p>
+              <button id="offer-btn" class="btn primary" type="button"></button>
+              <button
+                id="offer-dismiss"
+                class="icon-btn"
+                type="button"
+                aria-label="Not now"
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" />
+                </svg>
+              </button>
+            </div>
+            <div id="notice" class="notice" hidden>
+              <p id="status" class="status"></p>
+              <button
+                id="status-dismiss"
+                class="icon-btn"
+                type="button"
+                aria-label="Dismiss"
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" />
+                </svg>
+              </button>
+            </div>
+            <div id="join" class="join">
+              <p class="join-title">Join the conversation</p>
+              <p class="join-text">
+                Sign in with Internet Identity to write in this channel.
+              </p>
+            </div>
+            <div id="join-channel" class="join-channel">
+              <p id="join-channel-title" class="join-title">Join #main</p>
+              <p class="join-text">
+                Read along, or join to write here and get notified of new
+                messages.
+              </p>
+              <button id="join-btn" class="btn primary" type="button">
+                Join channel
+              </button>
+            </div>
+            <form id="compose" class="compose">
+              <label class="visually-hidden" for="text">Message</label>
+              <textarea
+                id="text"
+                rows="1"
+                placeholder="Sign in to chat"
+                maxlength="500"
+                enterkeyhint="send"
+                autocomplete="off"
+                disabled
+              ></textarea>
+              <span id="counter" class="counter" hidden></span>
+              <button
+                id="send"
+                class="send"
+                type="submit"
+                aria-label="Send"
+                disabled
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 19V5M5 12l7-7 7 7" />
+                </svg>
+              </button>
+            </form>
+          </div>
+        </footer>
+        <div id="chat-cover" class="chat-cover"></div>
+      </section>
+
+      <aside id="people" class="sidebar" aria-label="People in the channel">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="sidebar-head">
+          <h2>People <span id="people-count" class="count"></span></h2>
+          <button
+            id="people-close"
+            class="icon-btn close"
+            type="button"
+            aria-label="Close"
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <ul id="members" class="members" aria-busy="true">
+          <li class="sk-member" aria-hidden="true">
+            <span class="sk sk-avatar"></span
+            ><span class="sk sk-line w-60"></span>
+          </li>
+          <li class="sk-member" aria-hidden="true">
+            <span class="sk sk-avatar"></span
+            ><span class="sk sk-line w-45"></span>
+          </li>
+          <li class="sk-member" aria-hidden="true">
+            <span class="sk sk-avatar"></span
+            ><span class="sk sk-line w-55"></span>
+          </li>
+        </ul>
+      </aside>
+      <div id="scrim" class="scrim"></div>
+    </div>
+
+    <div id="account-menu" class="menu" popover>
+      <div class="menu-head">
+        <span id="menu-avatar" class="avatar lg" aria-hidden="true"></span>
+        <div class="menu-who">
+          <p id="menu-name" class="menu-name"></p>
+          <p id="menu-principal" class="menu-principal"></p>
+        </div>
+      </div>
+      <form id="claim" class="claim" hidden>
+        <label for="name">Your name in the chat</label>
+        <div class="field-row">
+          <input
+            id="name"
+            type="text"
+            placeholder="Claim a name"
+            maxlength="32"
+            autocomplete="off"
+          />
+          <button id="claim-btn" class="btn primary" type="submit" disabled>
+            Claim
+          </button>
+        </div>
+        <p class="hint">
+          Names are unique here: if yours is taken, you get the next free one,
+          such as Alice_1.
+        </p>
+      </form>
+    </div>
+
+    <div id="notify-menu" class="menu rail-menu" popover>
+      <section id="notify" class="notify" hidden>
+        <div class="notify-row">
+          <div class="notify-label">
+            <p id="notify-title" class="notify-title">Notifications</p>
+            <p id="notify-hint" class="hint"></p>
+          </div>
+          <button
+            id="notify-toggle"
+            class="switch"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-labelledby="notify-title"
+            aria-describedby="notify-hint"
+          ></button>
+        </div>
+        <button
+          id="notify-setup"
+          class="btn primary notify-setup"
+          type="button"
+          hidden
+        ></button>
+      </section>
+    </div>
+
+    <div id="stats-menu" class="menu rail-menu stats-menu" popover>
+      <p class="menu-title">Notification stats</p>
+      <div id="stats" class="stats" hidden></div>
+    </div>
+
+    <div id="channel-menu" class="menu channel-menu" popover>
+      <button id="leave" class="menu-item danger" type="button">
+        Leave channel
+      </button>
+    </div>
+
+    <dialog id="create-dialog" class="dialog" aria-labelledby="create-title">
+      <form id="create" class="create">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <h2 id="create-title" class="dialog-title">New channel</h2>
+        <p class="dialog-text">
+          Anyone can find and join it. It is deleted, with its messages, 24
+          hours after you create it.
+        </p>
+        <label class="field-label" for="channel-name">Name</label>
+        <div class="name-field">
+          <span class="hash" aria-hidden="true">#</span>
+          <input
+            id="channel-name"
+            type="text"
+            placeholder="book-club"
+            maxlength="32"
+            autocomplete="off"
+            enterkeyhint="done"
+            aria-describedby="name-count create-error"
+            autofocus
+          />
+          <span id="name-count" class="counter">0/32</span>
+        </div>
+        <p id="create-error" class="dialog-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="create-cancel" class="btn" type="button">Cancel</button>
+          <button id="create-btn" class="btn primary" type="submit" disabled>
+            Create
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="install-help" class="menu install-help" popover>
+      <p class="install-title">Install Notification chat</p>
+      <ol id="install-steps" class="install-steps"></ol>
+    </div>
+
+    <p id="announcer" class="visually-hidden" aria-live="polite"></p>
+  </body>
+</html>

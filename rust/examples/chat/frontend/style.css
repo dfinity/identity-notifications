@@ -1,0 +1,2263 @@
+/* ===== Tokens ===== */
+
+:root {
+  color-scheme: light dark;
+
+  --font:
+    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* One spacing scale, one radius scale, one type scale. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 18px;
+  --radius-full: 999px;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 17px;
+
+  /* One accent; everything else is neutral. */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #1d4ed8;
+  --accent-soft: #e8effd;
+  --on-accent: #fff;
+
+  --bg: #fff;
+  --surface: #f6f7f9;
+  /* The rail and the people keep the surface, which is the page's
+     theme-color: an installed window paints the title bar behind its
+     controls in it, above the rail on one side and the people on the other,
+     so both run on into it. The channels share the conversation's
+     background, so the window reads as a frame around one content area. */
+  --channels-bg: var(--bg);
+  /* Between the channels and the conversation: barely there. */
+  --divider: #eef0f3;
+  --raised: #fff;
+  /* A field with focus: lifted a little, not outlined. */
+  --raised-focus: #fff;
+  --border-focus: #c3c8d0;
+  --bubble: #eef0f3;
+  --hover: rgb(15 23 42 / 0.05);
+  --pressed: rgb(15 23 42 / 0.09);
+  --border: #e2e5ea;
+  --text: #14171c;
+  --muted: #555c67;
+  --subtle: #6a717c;
+  --disabled: #c9ced6;
+
+  --danger: #c4312d;
+  --notice-bg: #fff7e6;
+  --notice-text: #6b4a00;
+  --notice-border: #f3dfb0;
+
+  --skeleton: #eceef1;
+  --skeleton-shine: #f6f7f9;
+
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06);
+  --shadow-md: 0 8px 24px rgb(15 23 42 / 0.12), 0 2px 6px rgb(15 23 42 / 0.06);
+  --shadow-lg: 0 12px 40px rgb(15 23 42 / 0.18);
+
+  /* Grow with the window, so a large screen does not look sparse. */
+  --sidebar-w: clamp(240px, 20vw, 340px);
+  --channels-w: clamp(220px, 17vw, 280px);
+  --header-h: 56px;
+  --gutter: 16px;
+  --send: 34px;
+  --avatar: 28px;
+  --aside-room: 96px;
+  /* The 46px avatar button with a gutter on each side. */
+  --rail-w: calc(46px + 2 * var(--gutter));
+  /* The height of what sits at the foot of the rail and the chat: your
+     account and the composer's field, which line up. */
+  --foot-h: 46px;
+}
+
+@media (hover: none) {
+  :root {
+    --aside-room: 0px;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #2563eb;
+    --accent-hover: #3b74f0;
+    --accent-text: #8ab0ff;
+    --accent-soft: rgb(59 130 246 / 0.16);
+
+    --bg: #0f1115;
+    --surface: #14171c;
+    --raised: #1a1d23;
+    --raised-focus: #22262d;
+    --border-focus: #3a404b;
+    --bubble: #23272e;
+    --hover: rgb(255 255 255 / 0.06);
+    --pressed: rgb(255 255 255 / 0.1);
+    --border: #2a2f37;
+    --divider: #1a1d23;
+    --text: #e8eaee;
+    --muted: #a7adb8;
+    --subtle: #959ba6;
+    --disabled: #3a3f48;
+
+    --danger: #ff7b72;
+    --notice-bg: #2a2210;
+    --notice-text: #f1d18a;
+    --notice-border: #4a3b17;
+
+    --skeleton: #1f2329;
+    --skeleton-shine: #282d34;
+
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-md: 0 8px 24px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+    --shadow-lg: 0 12px 40px rgb(0 0 0 / 0.6);
+  }
+}
+
+@media (min-width: 60rem) {
+  :root {
+    --gutter: 20px;
+    --header-h: 64px;
+    --avatar: 32px;
+  }
+}
+
+/* ===== Base ===== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* The area behind the system bars shows the app's own background. */
+html {
+  background: var(--bg);
+}
+
+/* The page never scrolls: only the message list (and the people list) do. */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  font: 400 var(--text-md) / 1.45 var(--font);
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ===== Controls ===== */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 6px 14px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--raised);
+  transition:
+    background-color 120ms,
+    border-color 120ms,
+    opacity 120ms;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--subtle);
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.icon-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.icon-btn .icon {
+  width: 16px;
+  height: 16px;
+}
+
+@media (pointer: coarse) {
+  .btn {
+    padding: 9px 16px;
+  }
+
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+/* ===== The shell: exactly the viewport, never taller ===== */
+
+.app {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--bg);
+}
+
+/* The rail holds the app's own controls and your account at its foot; the
+   channels sit beside it, then the chat, and in a wide window the people at
+   the right. The rail and the people share the surface, the channels and the
+   chat each take their own: the colours divide them, not lines. */
+.rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: calc(env(safe-area-inset-top) + var(--space-3))
+    max(var(--gutter), env(safe-area-inset-bottom));
+  background: var(--surface);
+}
+
+.rail-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 56px;
+  padding: 7px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.rail-btn .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.rail-btn:hover,
+.rail-btn.open {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* A struck-through bell while notifications are not on for this device. */
+.rail-btn .bell-off,
+.rail-btn.off .bell-on {
+  display: none;
+}
+
+.rail-btn.off .bell-off {
+  display: block;
+}
+
+.rail-menu .notify {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.stats-menu {
+  width: min(420px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+}
+
+.stats-menu .stats {
+  padding: var(--space-2) 0 0;
+}
+
+.menu-title {
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.rail-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: auto;
+}
+
+.rail .install {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+
+.rail .install-label,
+.rail .account-btn .me,
+.rail .account-btn .chevron {
+  display: none;
+}
+
+/* As tall as the composer's field and a gutter from the bottom, as the field
+   is, so the foot of every column lines up. */
+.rail .account-btn {
+  display: grid;
+  place-items: center;
+  width: var(--foot-h);
+  height: var(--foot-h);
+  padding: 0;
+}
+
+.rail .avatar {
+  --avatar-size: 40px;
+  font-size: 14px;
+}
+
+@media (min-width: 60rem) {
+  html,
+  .app {
+    background: var(--surface);
+  }
+
+  .app {
+    grid-template-columns:
+      var(--rail-w) var(--channels-w) minmax(0, 1fr)
+      var(--sidebar-w);
+    grid-template-areas: "rail channels chat side";
+  }
+
+  .rail {
+    grid-area: rail;
+  }
+
+  .chat {
+    grid-area: chat;
+    background: var(--bg);
+  }
+
+  .channels {
+    grid-area: channels;
+  }
+
+  .sidebar {
+    grid-area: side;
+  }
+
+  .channels-open,
+  .chat-cover,
+  .sheet-handle {
+    display: none;
+  }
+}
+
+/* The chat pane: header and composer stay put, the list between them scrolls. */
+.chat {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The pane's width, inside the gutters the header, messages and composer
+   all line up with. */
+.column {
+  width: 100%;
+  padding-inline: var(--gutter);
+}
+
+/* ===== Header ===== */
+
+/* The header and composer keep the same scrollbar gutters as the list, so
+   all three line up even where scrollbars take room. */
+.chat-header,
+.composer-bar {
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+}
+
+.chat-header {
+  position: relative;
+  z-index: 2;
+  background: var(--bg);
+  padding-top: env(safe-area-inset-top);
+}
+
+/* No lines: while messages scroll under the header or the composer, they
+   fade into the background at the list's edge, inside the chat pane only. */
+.timeline::before,
+.timeline::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  height: var(--space-4);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms;
+}
+
+.timeline::before {
+  top: 0;
+  background: linear-gradient(var(--bg), transparent);
+}
+
+.timeline::after {
+  bottom: 0;
+  background: linear-gradient(transparent, var(--bg));
+}
+
+.chat.under-header .timeline::before,
+.chat.under-composer .timeline::after {
+  opacity: 1;
+}
+
+.header-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--header-h);
+}
+
+.room {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.room-name .hash {
+  margin-right: 2px;
+  color: var(--subtle);
+}
+
+/* On a phone the whole title opens the people, not only the line under it. */
+.people-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.channels-open {
+  position: relative;
+  flex-shrink: 0;
+  margin-left: calc(-1 * var(--space-2));
+  color: var(--text);
+}
+
+.channels-open .icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* Something unread in another channel. */
+.dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.room-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.people-summary,
+.people-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.people-open {
+  margin: 0 0 0 calc(-1 * var(--space-1));
+  padding: 1px var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+
+.people-open:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.people-open .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.people-summary {
+  display: none;
+}
+
+@media (min-width: 60rem) {
+  .room-name {
+    font-size: var(--text-lg);
+  }
+
+  .people-summary {
+    display: inline-flex;
+  }
+
+  .people-open {
+    display: none;
+  }
+}
+
+.avatars {
+  display: inline-flex;
+}
+
+.avatars .avatar {
+  --avatar-size: 20px;
+  font-size: 9px;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.avatars .avatar + .avatar {
+  margin-left: -6px;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 14rem;
+  padding: 3px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  transition: background-color 120ms;
+}
+
+.account-btn:hover,
+.account-btn.open {
+  background: var(--hover);
+}
+
+.account-btn .me,
+.account-btn .chevron {
+  display: none;
+}
+
+@media (min-width: 60rem) {
+  .account-btn {
+    padding: 3px var(--space-2) 3px 3px;
+  }
+
+  .account-btn .me,
+  .account-btn .chevron {
+    display: inline;
+  }
+}
+
+.me {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--subtle);
+}
+
+/* ===== Avatars: initials on a muted tint derived from the principal ===== */
+
+.avatar {
+  --hue: 220;
+  --avatar-size: var(--avatar);
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
+  background: oklch(0.92 0.045 var(--hue));
+  color: oklch(0.4 0.09 var(--hue));
+}
+
+.avatar.lg {
+  --avatar-size: 40px;
+  font-size: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .avatar {
+    background: oklch(0.36 0.06 var(--hue));
+    color: oklch(0.92 0.05 var(--hue));
+  }
+}
+
+/* ===== The message list ===== */
+
+.timeline {
+  position: relative;
+  display: flex;
+  min-height: 0;
+}
+
+.scroller {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  /* Scroll position is kept by hand when the list is redrawn. */
+  overflow-anchor: none;
+  /* Both edges, so the list lines up with the header and composer. */
+  scrollbar-gutter: stable both-edges;
+}
+
+/* Few messages sit at the bottom, by the composer, as in any chat. */
+.messages {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding-block: var(--space-4) var(--space-5);
+}
+
+.day {
+  display: flex;
+  flex-direction: column;
+}
+
+.day + .day {
+  margin-top: var(--space-4);
+}
+
+.day-label {
+  position: sticky;
+  top: var(--space-2);
+  z-index: 1;
+  align-self: center;
+  margin-bottom: var(--space-1);
+  padding: 2px var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-sm);
+}
+
+.group {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.day-label + .group {
+  margin-top: var(--space-2);
+}
+
+/* Beside the first bubble, below the name. */
+.group > .avatar {
+  margin-top: 21px;
+}
+
+.stack {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.mine .stack {
+  align-items: flex-end;
+}
+
+.group-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: 0 var(--space-3) 2px;
+  font-size: var(--text-xs);
+  line-height: 17px;
+  color: var(--subtle);
+}
+
+.group-meta .who {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.msg {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+}
+
+.mine .msg {
+  flex-direction: row-reverse;
+}
+
+.mine .aside {
+  justify-content: flex-end;
+}
+
+.bubble {
+  /* Leaves room beside it for the time and actions shown on hover. */
+  max-width: min(78%, calc(100% - var(--aside-room)));
+  padding: 7px var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--bubble);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 60rem) {
+  .bubble {
+    /* About 80 characters at most, so long messages stay readable. */
+    max-width: min(70%, 40rem, calc(100% - var(--aside-room)));
+  }
+}
+
+.mine .bubble {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Bubbles in a group join: the corners on the sender's side tighten. */
+.theirs .msg:not(.first) .bubble {
+  border-top-left-radius: var(--radius-sm);
+}
+
+.theirs .msg:not(.last) .bubble {
+  border-bottom-left-radius: var(--radius-sm);
+}
+
+.mine .msg:not(.first) .bubble {
+  border-top-right-radius: var(--radius-sm);
+}
+
+.mine .msg:not(.last) .bubble {
+  border-bottom-right-radius: var(--radius-sm);
+}
+
+/* The time and actions beside a bubble, shown on hover or focus. */
+.aside {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  /* Takes no room: it shows in the space beside the bubble, which the
+     bubble's maximum width always leaves. */
+  width: 0;
+  font-size: var(--text-xs);
+  color: var(--subtle);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.msg:hover .aside,
+.msg:focus-within .aside {
+  opacity: 1;
+}
+
+.aside time {
+  padding-inline: var(--space-1);
+}
+
+@media (hover: none) {
+  .aside time,
+  .aside .icon-btn {
+    display: none;
+  }
+}
+
+.msg.sending .bubble,
+.msg.failed .bubble {
+  opacity: 0.6;
+}
+
+.msg.failed .aside {
+  opacity: 1;
+  color: var(--danger);
+}
+
+.note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px var(--space-3) 0;
+  font-size: var(--text-xs);
+  color: var(--subtle);
+}
+
+.note.failed {
+  color: var(--danger);
+}
+
+.note .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.link:disabled {
+  opacity: 0.5;
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.msg.enter {
+  animation: enter 180ms ease-out;
+}
+
+/* ===== Empty, loading and error states ===== */
+
+.state {
+  margin: auto;
+  max-width: 22rem;
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.state-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto var(--space-3);
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.state-icon .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.state h2 {
+  margin-bottom: var(--space-1);
+  font-size: var(--text-md);
+  font-weight: 650;
+  color: var(--text);
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.sk {
+  display: block;
+  background: linear-gradient(
+    90deg,
+    var(--skeleton) 0%,
+    var(--skeleton-shine) 50%,
+    var(--skeleton) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+.sk-avatar {
+  width: var(--avatar);
+  height: var(--avatar);
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
+.sk-line {
+  height: 10px;
+  border-radius: var(--radius-full);
+}
+
+.sk-bubble {
+  height: 34px;
+  border-radius: var(--radius-lg);
+}
+
+.skeleton {
+  display: flex;
+  flex-direction: column;
+}
+
+.sk-group {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.sk-group > .sk-avatar {
+  margin-top: 18px;
+}
+
+.sk-stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.sk-group.mine .sk-stack {
+  align-items: flex-end;
+}
+
+.sk-stack .sk-line {
+  margin: 0 0 var(--space-1) var(--space-3);
+}
+
+.w-20 {
+  width: 20%;
+}
+.w-25 {
+  width: 25%;
+}
+.w-35 {
+  width: 35%;
+}
+.w-40 {
+  width: 40%;
+}
+.w-45 {
+  width: 45%;
+}
+.w-55 {
+  width: 55%;
+}
+.w-60 {
+  width: 60%;
+}
+.w-70 {
+  width: 70%;
+}
+
+/* ===== New messages pill ===== */
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+
+.jump {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-3);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 6px var(--space-3) 6px var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-md);
+  transform: translateX(-50%);
+  animation: rise 160ms ease-out;
+  transition: background-color 120ms;
+}
+
+.jump:hover {
+  background: var(--surface);
+}
+
+.jump .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* ===== Composer ===== */
+
+.composer-bar {
+  position: relative;
+  z-index: 2;
+  background: var(--bg);
+  padding-block: var(--space-3);
+  /* As far from the bottom as from the sides. */
+  padding-bottom: max(var(--gutter), env(safe-area-inset-bottom));
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  padding: 6px var(--space-1) 6px var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--notice-text);
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  border-radius: var(--radius-md);
+}
+
+.status {
+  flex: 1;
+  padding-block: 3px;
+  overflow-wrap: anywhere;
+}
+
+.notice .icon-btn {
+  color: inherit;
+}
+
+.compose {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  padding: 5px 5px 5px var(--space-4);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  transition:
+    background-color 120ms,
+    border-color 120ms,
+    box-shadow 120ms;
+}
+
+.compose:focus-within {
+  background: var(--raised-focus);
+  border-color: var(--border-focus);
+  box-shadow: var(--shadow-sm);
+}
+
+.compose:has(textarea:disabled) {
+  background: var(--surface);
+}
+
+.compose textarea {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  /* 16px or more, so iOS does not zoom in on focus. */
+  font-size: max(16px, 1rem);
+  /* One line is as tall as the send button beside it, so the text sits in
+     the middle of the field wherever the button grows for touch. */
+  line-height: 22px;
+  padding: calc((var(--send) - 22px) / 2) 0;
+  min-height: var(--send);
+  max-height: calc(22px * 4 + var(--send));
+  appearance: none;
+  border-radius: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow-y: auto;
+  background: transparent;
+}
+
+.compose textarea::placeholder {
+  line-height: inherit;
+  color: var(--subtle);
+}
+
+.counter {
+  align-self: center;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--subtle);
+}
+
+.counter.full {
+  color: var(--danger);
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--send);
+  height: var(--send);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  transition:
+    background-color 120ms,
+    transform 120ms;
+}
+
+.send:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.send:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.send:disabled {
+  background: var(--disabled);
+  color: var(--bg);
+}
+
+.send:focus-visible {
+  outline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --send: 38px;
+  }
+}
+
+/* ===== The channels ===== */
+
+.channels {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--channels-bg);
+  border-right: 1px solid var(--divider);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  min-height: var(--header-h);
+  padding: 0 var(--space-3) 0 var(--space-4);
+}
+
+.panel-head h2 {
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.channel-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 var(--space-2) max(var(--space-3), env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.channel-list > .sk-line {
+  flex: none;
+  margin: 10px var(--space-2);
+}
+
+.list-title {
+  margin: var(--space-3) var(--space-2) var(--space-1);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}
+
+.list-title:first-child {
+  margin-top: 0;
+}
+
+.channel-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  border-radius: var(--radius-md);
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.channel-row:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.channel-row[aria-current="page"] {
+  background: var(--pressed);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.channel-row.has-unread {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.channel-row .hash {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  color: var(--subtle);
+}
+
+.channel-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.unread {
+  min-width: 20px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--on-accent);
+  background: var(--accent);
+  border-radius: var(--radius-full);
+}
+
+@media (pointer: coarse) {
+  .channel-row {
+    padding-block: 10px;
+  }
+}
+
+/* ===== People sidebar (a sheet on small screens) ===== */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  min-height: var(--header-h);
+  padding: env(safe-area-inset-top) var(--space-3) 0 var(--space-4);
+}
+
+.sidebar-head h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.count {
+  min-width: 22px;
+  padding: 1px 7px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--muted);
+  background: var(--pressed);
+  border-radius: var(--radius-full);
+}
+
+.count:empty {
+  display: none;
+}
+
+.members {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-2);
+  padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sk-member {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 6px var(--space-2);
+}
+
+.sk-member .sk-line {
+  flex: none;
+}
+
+.members-empty {
+  padding: var(--space-4) var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.member summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-md);
+  list-style: none;
+  cursor: pointer;
+  transition: background-color 120ms;
+}
+
+.member summary::-webkit-details-marker {
+  display: none;
+}
+
+.member summary:hover {
+  background: var(--hover);
+}
+
+.member[open] summary {
+  background: var(--pressed);
+}
+
+@media (pointer: coarse) {
+  .member summary {
+    padding-block: 10px;
+  }
+}
+
+.member-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.member-name {
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.member-sub {
+  font-size: var(--text-xs);
+  color: var(--subtle);
+}
+
+.you {
+  flex-shrink: 0;
+  padding: 1px var(--space-2);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: var(--radius-full);
+}
+
+.member-detail {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2) var(--space-2)
+    calc(var(--avatar) + var(--space-3) + var(--space-2));
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.member-detail code {
+  flex: 1;
+  padding-top: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-all;
+  user-select: all;
+}
+
+.stats {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.stats .config {
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.stats .config li {
+  margin-bottom: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.stats .warning {
+  color: var(--danger);
+}
+
+.stats table {
+  width: 100%;
+  margin-top: var(--space-2);
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats th,
+.stats td {
+  padding: 3px var(--space-1);
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+}
+
+.stats th {
+  font-weight: 600;
+  color: var(--subtle);
+}
+
+.stats td {
+  color: var(--text);
+}
+
+.stats tr > :first-child {
+  text-align: left;
+  color: var(--muted);
+}
+
+.stats .sk-line {
+  margin-bottom: var(--space-2);
+}
+
+.close {
+  display: none;
+}
+
+.scrim {
+  display: none;
+}
+
+@media (max-width: 59.99rem) {
+  /* The people rise from the bottom as a sheet. */
+  .sidebar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    max-height: min(75dvh, 560px);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: var(--shadow-lg);
+    transform: translateY(100%);
+    visibility: hidden;
+    transition:
+      transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      visibility 0s linear 240ms;
+  }
+
+  .drawer-open .sidebar {
+    transform: none;
+    visibility: visible;
+    transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .sheet-handle {
+    flex-shrink: 0;
+    width: 36px;
+    height: 4px;
+    margin: var(--space-2) auto 0;
+    border-radius: var(--radius-full);
+    background: var(--border-focus);
+  }
+
+  .sidebar .sidebar-head {
+    min-height: 48px;
+    padding-top: 0;
+  }
+
+  /* The channels lie under the chat, which moves aside to show them, all of
+     it at once, as a page pushed along rather than a drawer laid over it. */
+  :root {
+    /* How far the chat moves aside: the rail and the channels, leaving a
+       strip of the chat in view to close them with. */
+    --reveal-w: min(calc(100vw - 64px), 400px);
+  }
+
+  .rail,
+  .channels {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+  }
+
+  .rail {
+    left: 0;
+    width: var(--rail-w);
+  }
+
+  .channels {
+    left: var(--rail-w);
+    width: calc(var(--reveal-w) - var(--rail-w));
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .showing-channels {
+    --reveal: var(--reveal-w);
+  }
+
+  .chat {
+    position: relative;
+    z-index: 1;
+    background: var(--bg);
+    transform: translateX(var(--reveal, 0px));
+    transition:
+      transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 260ms;
+  }
+
+  /* A horizontal swipe is the page's, wherever it starts. touch-action
+     counts only up to the nearest scroll container, and the message list,
+     the header and the composer are each one, so it is set on everything:
+     left to the browser, the swipe became its scroll, cancelled the page's
+     pointers, and ended in a fling the next tap only stopped. */
+  .chat,
+  .chat *,
+  .rail,
+  .rail *,
+  .channels,
+  .channels * {
+    touch-action: pan-y pinch-zoom;
+  }
+
+  /* Lifted over the panels it moved off, by a shadow to its left alone. */
+  .showing-channels .chat,
+  .dragging .chat {
+    box-shadow: -10px 0 28px -6px rgb(0 0 0 / 0.28);
+  }
+
+  .dragging .chat {
+    transition: none;
+  }
+
+  /* Over the strip of chat left in view: a tap there closes the channels. */
+  .chat-cover {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+  }
+
+  .showing-channels .chat-cover {
+    display: block;
+  }
+
+  .close {
+    display: inline-grid;
+  }
+
+  .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    background: rgb(8 10 14 / 0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms;
+  }
+
+  .drawer-open .scrim {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* ===== The new channel dialog: centred, or a sheet from the bottom on a
+   phone, as the people are ===== */
+
+.dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.dialog::backdrop {
+  background: rgb(8 10 14 / 0.45);
+}
+
+.create {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5);
+}
+
+.dialog-title {
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+.dialog-text {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.field-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.name-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition:
+    background-color 120ms,
+    border-color 120ms,
+    box-shadow 120ms;
+}
+
+.name-field:focus-within {
+  background: var(--raised-focus);
+  border-color: var(--border-focus);
+  box-shadow: var(--shadow-sm);
+}
+
+.name-field .hash {
+  font-weight: 600;
+  color: var(--subtle);
+}
+
+.name-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 0;
+  /* 16px or more, so iOS does not zoom in on focus. */
+  font-size: max(16px, 1rem);
+  background: transparent;
+  border: 0;
+  outline: 0;
+}
+
+.dialog-error {
+  font-size: var(--text-sm);
+  color: var(--danger);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.dialog .sheet-handle {
+  display: none;
+}
+
+@media (max-width: 59.99rem) {
+  .dialog {
+    width: 100%;
+    max-width: none;
+    margin: auto 0 0;
+    border-bottom: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+
+  .create {
+    padding-top: var(--space-2);
+    padding-bottom: max(var(--space-5), env(safe-area-inset-bottom));
+  }
+
+  .dialog .sheet-handle {
+    display: block;
+    margin-bottom: var(--space-2);
+  }
+
+  .dialog-actions .btn {
+    flex: 1;
+    height: var(--foot-h);
+  }
+}
+
+/* ===== The channel menu ===== */
+
+.channel-menu-btn {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.channel-menu-btn.open {
+  background: var(--pressed);
+  color: var(--text);
+}
+
+.channel-menu-btn .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.menu.channel-menu {
+  width: auto;
+  min-width: 200px;
+  max-width: calc(100vw - 16px);
+  padding: var(--space-1);
+}
+
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 8px var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+
+.menu-item:hover:not(:disabled),
+.menu-item:focus-visible {
+  background: var(--hover);
+}
+
+.menu-item.danger {
+  color: var(--danger);
+}
+
+.menu-item:disabled {
+  opacity: 0.55;
+}
+
+@media (pointer: coarse) {
+  .menu-item {
+    padding-block: 12px;
+  }
+}
+
+/* ===== Account menu ===== */
+
+/* Sign out, at the foot of the account menu. */
+.menu > .btn {
+  width: 100%;
+  margin-top: var(--space-4);
+}
+
+.menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(320px, calc(100vw - 16px));
+  padding: var(--space-4);
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.menu-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.menu-who {
+  min-width: 0;
+}
+
+.menu-name {
+  overflow: hidden;
+  font-weight: 650;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.menu-principal {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--subtle);
+  word-break: break-all;
+}
+
+.claim {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.claim label {
+  display: block;
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.field-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.field-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px var(--space-3);
+  font-size: max(16px, 1rem);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition:
+    background-color 120ms,
+    border-color 120ms,
+    box-shadow 120ms;
+}
+
+.field-row input:focus {
+  outline: 0;
+  background: var(--raised-focus);
+  border-color: var(--border-focus);
+  box-shadow: var(--shadow-sm);
+}
+
+.hint {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--subtle);
+}
+
+.offer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  padding: 6px var(--space-1) 6px var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: var(--radius-md);
+}
+
+.offer > .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.offer-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.offer .icon-btn {
+  color: inherit;
+}
+
+.notify {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+/* Signed out, an invitation to sign in takes the composer's place, under a
+   deeper fade of the last messages. */
+.join,
+.join-channel {
+  display: none;
+}
+
+.chat.signed-out .compose,
+.chat.not-member .compose {
+  display: none;
+}
+
+/* Signed in but not in the open channel: an invitation to join it. */
+.chat.signed-out .join,
+.chat.not-member .join-channel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding-block: var(--space-2) var(--space-5);
+  text-align: center;
+}
+
+.join-title {
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.join-text {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.join .btn {
+  margin-top: var(--space-3);
+  padding: 9px var(--space-5);
+  font-size: var(--text-md);
+}
+
+.join-channel .btn {
+  margin-top: var(--space-3);
+}
+
+.chat.signed-out .timeline::after,
+.chat.not-member .timeline::after {
+  height: 96px;
+  opacity: 1;
+}
+
+.notify-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.notify-label {
+  min-width: 0;
+}
+
+.notify-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.notify-label .hint {
+  margin-top: 2px;
+}
+
+.notify-setup {
+  width: 100%;
+  margin-top: var(--space-3);
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--border);
+  transition: background-color 120ms;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  transition: transform 120ms;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(16px);
+}
+
+.switch:disabled {
+  opacity: 0.5;
+}
+
+.install .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* A label where there is room for one; the icon alone on a phone. */
+.install-label {
+  display: none;
+}
+
+@media (min-width: 60rem) {
+  .install-label {
+    display: inline;
+  }
+}
+
+.install-title {
+  font-weight: 650;
+}
+
+.install-steps {
+  margin: var(--space-2) 0 0;
+  padding-left: 1.25rem;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.install-steps li + li {
+  margin-top: var(--space-1);
+}
+
+/* An installed window has no title bar of its own: Chrome's buttons and, on
+   Windows and Linux, the window controls sit in the people panel's header,
+   and the headers and the rail drag the window. */
+@media (display-mode: window-controls-overlay) and (min-width: 60rem) {
+  :root {
+    --rail-w: max(calc(46px + 2 * var(--gutter)), env(titlebar-area-x, 0px));
+  }
+
+  .rail,
+  .panel-head,
+  .chat-header,
+  .sidebar-head {
+    app-region: drag;
+  }
+
+  .rail button,
+  .panel-head button,
+  .chat-header button,
+  .sidebar-head button {
+    app-region: no-drag;
+  }
+
+  /* macOS puts the window controls at the left, at the top of the rail. */
+  .controls-left .rail {
+    padding-top: calc(env(titlebar-area-height, 0px) + var(--space-3));
+  }
+
+  .sidebar-head {
+    padding-right: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) +
+        var(--space-3)
+    );
+  }
+}
+
+/* A narrow installed window has no title bar of its own: the chat's header
+   takes its place. */
+@media (display-mode: window-controls-overlay) and (max-width: 59.99rem) {
+  .chat-header,
+  .sidebar-head {
+    app-region: drag;
+  }
+
+  .chat-header button,
+  .sidebar-head button {
+    app-region: no-drag;
+  }
+
+  /* Only the header clears the window controls; the messages and the
+     composer keep the window's own gutter. */
+  .chat-header .column {
+    padding-left: max(var(--gutter), env(titlebar-area-x, 0px));
+  }
+
+  .chat-header {
+    padding-right: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
+    );
+  }
+
+  .sidebar-head {
+    padding-right: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) +
+        var(--space-3)
+    );
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

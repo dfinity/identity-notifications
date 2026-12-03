@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://github.com/dfinity/icp-cli/raw/refs/tags/v0.2.7/docs/schemas/icp-yaml-schema.json
+
+canisters:
+  - name: notification_chat
+    settings:
+      environment_variables:
+        # The notification_* variables are read by the notification library
+        # (the identity-notifications crate).
+        #
+        # The Internet Identity this canister sends through, and whose signed
+        # caller info it trusts when it serves a notification's content: the
+        # staging deployment's, at beta.id.ai, as the deployed app uses.
+        # Mainnet's is rdmx6-jaaaa-aaaaa-aaadq-cai, and a local one has its
+        # own id.
+        notification_sender: "fgte5-ciaaa-aaaad-aaatq-cai"
+        # This app's own origin, exactly as the browser reaches it. It names
+        # the canister, so it is only known once the canister exists: deploy,
+        # read the id, fill this in, deploy again. Until then nothing is sent
+        # and the stats panel says no origin is set.
+        notification_origin: "https://oizmi-wyaaa-aaaam-ajo5q-cai.icp.net"
+        #
+        # The app's own: the Internet Identity the page and its service worker
+        # sign in with, its canister and the URL a sign-in is rendered at. The
+        # canister hands every PUBLIC_ variable to the page in the ic_env
+        # cookie, as an asset canister does. With either unset the page signs
+        # in at mainnet's. Consent given at one Internet Identity is unknown
+        # to another, so name the one notification_sender names.
+        PUBLIC_II_CANISTER_ID: "fgte5-ciaaa-aaaad-aaatq-cai"
+        PUBLIC_II_AUTHORIZE_URL: "https://beta.id.ai/authorize"
+    build:
+      steps:
+        - type: script
+          commands:
+            - "./build.sh"
+            - 'cp chat.wasm "$ICP_WASM_OUTPUT_PATH"'
