@@ -2,6 +2,8 @@
 
 ## Next
 
+## 0.4.0
+
 * Breaking change: the app owns the library's stable state. It declares
   `let notificationState : NotificationState.State;`, initialised in its
   migration chain with `NotificationState.initState()` from

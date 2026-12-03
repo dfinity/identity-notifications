@@ -2,6 +2,8 @@
 
 ## Next
 
+## 0.2.0
+
 * Breaking change: `Memories` has two new fields: `state`, the memory the
   library keeps its storage format and counters in, and `pauses`, the
   recipients it pauses. A canister upgrading from
