@@ -1,31 +1,50 @@
 //! Everything the library holds, in stable memory.
+//!
+//! Every stored value is CBOR, through minicbor, with each field under a fixed
+//! index. The state cell says which storage format the maps were written in:
+//! one that holds no format belongs to a fresh install, or to a canister that
+//! kept the maps in a format before this one, and the maps are started empty
+//! rather than read.
 
+use super::codec;
 use super::ids;
 use super::keys::{self, EntryKey};
 use crate::types::{
-    Bucket, Content, Counts, Funnel, Misconfigured, MisconfiguredSince, Notification,
-    NotificationId,
+    Bucket, Content, Funnel, Misconfigured, MisconfiguredSince, Notification, NotificationId, Value,
 };
 use candid::Principal;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::storable::{Bound, Storable};
-use ic_stable_structures::{BTreeMap, DefaultMemoryImpl};
+use ic_stable_structures::{BTreeMap, DefaultMemoryImpl, StableCell};
+use minicbor::{Decode, Encode};
 use std::borrow::Cow;
 
 pub type Memory = VirtualMemory<DefaultMemoryImpl>;
 
 /// The stable memories the library keeps its state in. Content has its own
 /// because a `StableBTreeMap` pages from its value bound, and content is
-/// unbounded where a row is 66 bytes.
+/// unbounded where a row is small and bounded.
 #[derive(Clone, Copy, Debug)]
 pub struct Memories {
     /// Notifications waiting to be sent, and where each one stands.
     pub entries: MemoryId,
     /// What a channel may still pull.
     pub content: MemoryId,
-    /// An hour of the delivery pipeline per row, thirty days deep.
+    /// An hour of the delivery pipeline per row, thirty days deep, and a row
+    /// per funnel.
     pub metrics: MemoryId,
+    /// The storage format the other three are in, and the counters the
+    /// library keeps across upgrades.
+    pub state: MemoryId,
 }
+
+/// The format the maps are written in. A state cell holding no format, `0`,
+/// belongs to maps this version does not read.
+pub const STORAGE_FORMAT_VERSION: u32 = 1;
+
+/// What Internet Identity accepts in one call, until `TooManyNotifications`
+/// says otherwise.
+pub const BATCH_GUESS: usize = 1_000;
 
 pub const WEIGHTS: [usize; 4] = [8, 4, 2, 1];
 const LANES: u8 = 4;
@@ -33,27 +52,90 @@ const LANES: u8 = 4;
 const HOUR: u64 = 3_600_000_000_000;
 const KEEP_HOURS: usize = 720;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The counters the library keeps across upgrades, in the state cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct OutboxState {
+    /// [`STORAGE_FORMAT_VERSION`] once the maps are in it, `0` before.
+    #[n(0)]
+    pub storage_format_version: u32,
+    /// What the content map holds, as the capacity ceiling counts it.
+    #[n(1)]
+    pub stored_content_bytes: u64,
+    /// Notifications Internet Identity has not accepted yet: waiting, parked
+    /// or out with a batch.
+    #[n(2)]
+    pub num_notifications_awaiting_acceptance: u64,
+}
+
+/// Unbounded, since the cell is one value and pages nothing.
+impl Storable for OutboxState {
+    const BOUND: Bound = Bound::Unbounded;
+
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode(self))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode(&self)
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode(&bytes)
+    }
+}
+
+fn encode<T: Encode<()>>(value: &T) -> Vec<u8> {
+    minicbor::to_vec(value).expect("encoding into a vector does not fail")
+}
+
+fn decode<'bytes, T: Decode<'bytes, ()>>(bytes: &'bytes [u8]) -> T {
+    minicbor::decode(bytes).expect("a value this storage format wrote decodes")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Entry {
+    #[n(0)]
     pub id: NotificationId,
+    #[cbor(n(1), with = "codec::principal")]
     pub recipient: Principal,
+    #[n(2)]
     pub lane: u8,
+    #[n(3)]
     pub expires_at: u64,
+    #[n(4)]
     pub due_at: u64,
     /// Its one second attempt has been spent.
+    #[n(5)]
     pub retried: bool,
     /// A channel has told the app it showed this one, so a second channel
     /// showing it too is not a second delivery to count.
+    #[n(6)]
     pub received: bool,
     /// The hour this notification was queued in, which is the hour every step
     /// it takes afterwards is counted in: a bucket is one cohort, not one
     /// hour's worth of unrelated events.
+    #[n(7)]
     pub queued_hour: u32,
     /// The funnel its app named, or none.
+    #[n(8)]
     pub funnel: u16,
     /// Somebody acted on the notification a channel showed, which is the last
     /// thing that happens to one and the only stage the app can be sure of.
+    #[n(9)]
     pub opened: bool,
+    /// What its content costs toward the capacity ceiling, so planning room
+    /// never reads content back.
+    #[n(10)]
+    pub size: u64,
+    /// The app dismissed it while Internet Identity had it or was being given
+    /// it. A device woken for it leaves it alone, and an answer that does not
+    /// accept it deletes it.
+    #[n(11)]
+    pub dismissed: bool,
+    /// Internet Identity has, or is being given, an earlier send under this
+    /// key, so a device woken for that one may still pull this content.
+    #[n(12)]
+    pub has_earlier_delivery: bool,
 }
 
 /// When the second attempt a refusal earns is made: late enough to leave the
@@ -65,15 +147,19 @@ fn retry_at(now: u64, expires_at: u64) -> u64 {
 
 /// Where a notification stands, as one small row per notification, so a repeat
 /// of a key finds it without walking the map.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 struct Slot {
+    #[n(0)]
     kind: u8,
+    #[n(1)]
     lane: u8,
+    #[n(2)]
     expires_at: u64,
+    #[n(3)]
     due_at: u64,
-    /// Who the notification is for. Absent only in a row written before the
-    /// library kept it here, where the entry answers instead.
-    recipient: Option<Principal>,
+    /// Who the notification is for.
+    #[cbor(n(4), with = "codec::principal")]
+    recipient: Principal,
 }
 
 impl Slot {
@@ -91,320 +177,136 @@ impl Slot {
     }
 }
 
-/// A row of the entry map: a notification, or where one stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A row of the entry map: a notification, where one stands, or its place in
+/// the eviction order, which its key alone holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 enum Row {
-    Entry(Entry),
-    Slot(Slot),
+    #[n(0)]
+    Entry(#[n(0)] Entry),
+    #[n(1)]
+    Slot(#[n(0)] Slot),
+    #[n(2)]
+    Evictable,
 }
+
+/// The most a row encodes to: an entry with every number at its widest and the
+/// longest principal, which `the_widest_row_fits_its_bound` measures.
+const ROW_MAX_BYTES: u32 = 86;
 
 impl Storable for Row {
     const BOUND: Bound = Bound::Bounded {
-        max_size: 66,
+        max_size: ROW_MAX_BYTES,
         is_fixed_size: false,
     };
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        let mut bytes = Vec::with_capacity(66);
-        match self {
-            Row::Entry(entry) => {
-                let who = entry.recipient.as_slice();
-                bytes.push(0);
-                bytes.extend_from_slice(&entry.id.to_be_bytes());
-                bytes.extend_from_slice(&entry.expires_at.to_be_bytes());
-                bytes.extend_from_slice(&entry.due_at.to_be_bytes());
-                bytes.push(entry.lane);
-                bytes.push(u8::from(entry.retried));
-                bytes.push(who.len() as u8);
-                bytes.extend_from_slice(who);
-                // Last, so a row written before they existed still reads: what
-                // is not there was not received, in no hour and no funnel.
-                bytes.push(u8::from(entry.received));
-                bytes.extend_from_slice(&entry.queued_hour.to_be_bytes());
-                bytes.extend_from_slice(&entry.funnel.to_be_bytes());
-                bytes.push(u8::from(entry.opened));
-            }
-            Row::Slot(slot) => {
-                bytes.push(1);
-                bytes.push(slot.kind);
-                bytes.push(slot.lane);
-                bytes.extend_from_slice(&slot.expires_at.to_be_bytes());
-                bytes.extend_from_slice(&slot.due_at.to_be_bytes());
-                // Last, so a row written before it existed still reads.
-                if let Some(recipient) = slot.recipient {
-                    let who = recipient.as_slice();
-                    bytes.push(who.len() as u8);
-                    bytes.extend_from_slice(who);
-                }
-            }
-        }
-        Cow::Owned(bytes)
+        Cow::Owned(encode(self))
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        self.to_bytes().into_owned()
+        encode(&self)
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        let word =
-            |from: usize| u64::from_be_bytes(bytes[from..from + 8].try_into().expect("bounded"));
-        let four = |from: usize| match bytes.get(from..from + 4) {
-            Some(slice) => u32::from_be_bytes(slice.try_into().expect("four bytes")),
-            None => 0,
-        };
-        let two = |from: usize| match bytes.get(from..from + 2) {
-            Some(slice) => u16::from_be_bytes(slice.try_into().expect("two bytes")),
-            None => 0,
-        };
-        match bytes[0] {
-            0 => {
-                let length = usize::from(bytes[27]);
-                Row::Entry(Entry {
-                    id: word(1),
-                    expires_at: word(9),
-                    due_at: word(17),
-                    lane: bytes[25],
-                    retried: bytes[26] == 1,
-                    recipient: Principal::from_slice(&bytes[28..28 + length]),
-                    received: bytes.get(28 + length).copied().unwrap_or(0) == 1,
-                    queued_hour: four(29 + length),
-                    funnel: two(33 + length),
-                    opened: bytes.get(35 + length).copied().unwrap_or(0) == 1,
-                })
-            }
-            _ => Row::Slot(Slot {
-                kind: bytes[1],
-                lane: bytes[2],
-                expires_at: word(3),
-                due_at: word(11),
-                recipient: bytes
-                    .get(19)
-                    .map(|length| usize::from(*length))
-                    .and_then(|length| bytes.get(20..20 + length))
-                    .map(Principal::from_slice),
-            }),
-        }
+        decode(&bytes)
     }
 }
 
-/// The app's own text, held until a channel pulls it or it expires.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredContent(pub Content);
-
-/// Stands in for a url the app did not give. No length can: an empty one is a
-/// url an app may send, and reads back as the empty string it wrote.
-const NO_URL: u32 = u32::MAX;
-
-/// A length and then that many bytes.
-fn push_field(bytes: &mut Vec<u8>, field: &[u8]) {
-    bytes.extend_from_slice(&(field.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(field);
-}
-
-/// Reads a length, moving `rest` past it.
-fn take_len(rest: &mut &[u8]) -> u32 {
-    let (head, tail) = rest.split_at(4);
-    *rest = tail;
-    u32::from_be_bytes(head.try_into().expect("four bytes"))
-}
-
-/// Reads `len` bytes as text, moving `rest` past them.
-fn take_text(rest: &mut &[u8], len: u32) -> String {
-    let (head, tail) = rest.split_at(len as usize);
-    *rest = tail;
-    String::from_utf8(head.to_vec()).expect("stored text is utf-8")
+/// The app's own text, held until a channel pulls it or it expires. Whether
+/// it was dismissed is on its entry, so nothing that sends reads this back.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct StoredContent {
+    #[n(0)]
+    pub title: String,
+    #[n(1)]
+    pub body: String,
+    #[n(2)]
+    pub url: Option<String>,
+    #[n(3)]
+    pub metadata: Option<Vec<(String, Value)>>,
 }
 
 /// Unbounded, so the map pages at a kilobyte instead of sizing every node for
 /// the longest text an app might ever send, and text past a page spills into
-/// pages of its own rather than being refused. Encoded by hand, field by field,
-/// so what a notification costs to store is its own length and nothing more.
+/// pages of its own rather than being refused.
 impl Storable for StoredContent {
     const BOUND: Bound = Bound::Unbounded;
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        let Content { title, body, url } = &self.0;
-        let mut bytes =
-            Vec::with_capacity(12 + title.len() + body.len() + url.as_ref().map_or(0, String::len));
-        push_field(&mut bytes, title.as_bytes());
-        push_field(&mut bytes, body.as_bytes());
-        match url {
-            Some(url) => push_field(&mut bytes, url.as_bytes()),
-            None => bytes.extend_from_slice(&NO_URL.to_be_bytes()),
-        }
-        Cow::Owned(bytes)
+        Cow::Owned(encode(self))
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        self.to_bytes().into_owned()
+        encode(&self)
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        let mut rest = bytes.as_ref();
-        let title_len = take_len(&mut rest);
-        let title = take_text(&mut rest, title_len);
-        let body_len = take_len(&mut rest);
-        let body = take_text(&mut rest, body_len);
-        let url_len = take_len(&mut rest);
-        let url = (url_len != NO_URL).then(|| take_text(&mut rest, url_len));
-        StoredContent(Content { title, body, url })
+        decode(&bytes)
     }
 }
 
-/// A row of the metrics map: an hour of the pipeline, or the library's
-/// counters under `COUNTERS_ROW`. Hour zero is the epoch, so never a bucket.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A row of the metrics map: an hour of the pipeline, keyed by its start, or a
+/// funnel, keyed from `FUNNEL_BASE`. Hour zero is the epoch, so never a bucket.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum MetricsRow {
-    Hour(Bucket),
-    Counters(Meta),
+    #[n(0)]
+    Hour(#[n(0)] Bucket),
     /// A funnel an app named, and what became of what it labelled.
-    Funnel(Funnel),
-}
-
-const HOUR_ROW: u8 = 0;
-const COUNTER_ROW: u8 = 1;
-const FUNNEL_ROW: u8 = 2;
-
-fn push_counts(bytes: &mut Vec<u8>, counts: &Counts) {
-    bytes.extend_from_slice(&counts.queued.to_be_bytes());
-    bytes.extend_from_slice(&counts.accepted.to_be_bytes());
-    bytes.extend_from_slice(&counts.received.to_be_bytes());
-    bytes.extend_from_slice(&counts.opened.to_be_bytes());
-    bytes.extend_from_slice(&counts.dropped.to_be_bytes());
-    bytes.extend_from_slice(&counts.deferred.to_be_bytes());
-}
-
-fn take_counts(rest: &mut &[u8]) -> Counts {
-    Counts {
-        queued: take_u64(rest),
-        accepted: take_u64(rest),
-        received: take_u64(rest),
-        opened: take_u64(rest),
-        dropped: take_u64(rest),
-        deferred: take_u64(rest),
-    }
-}
-
-fn take_u8(rest: &mut &[u8]) -> u8 {
-    let (head, tail) = rest.split_at(1);
-    *rest = tail;
-    head[0]
-}
-
-fn take_u64(rest: &mut &[u8]) -> u64 {
-    let (head, tail) = rest.split_at(8);
-    *rest = tail;
-    u64::from_be_bytes(head.try_into().expect("eight bytes"))
+    #[n(1)]
+    Funnel(#[n(0)] Funnel),
 }
 
 /// Unbounded, because a bound would size every page for the longest funnel name
 /// an app might name a campaign, where all but a handful of rows are an hour of
-/// counters. Encoded field by field, a kind byte first, the way an entry row is.
+/// counters.
 impl Storable for MetricsRow {
     const BOUND: Bound = Bound::Unbounded;
 
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        use Misconfigured::*;
-
-        let mut bytes = Vec::new();
-        match self {
-            MetricsRow::Hour(bucket) => {
-                bytes.push(HOUR_ROW);
-                bytes.extend_from_slice(&bucket.start.to_be_bytes());
-                push_counts(&mut bytes, &bucket.counts);
-            }
-            MetricsRow::Counters(meta) => {
-                bytes.push(COUNTER_ROW);
-                bytes.extend_from_slice(&meta.counter.to_be_bytes());
-                bytes.extend_from_slice(&meta.id_seed.to_be_bytes());
-                bytes.extend_from_slice(&meta.bytes.to_be_bytes());
-                bytes.extend_from_slice(&meta.batch_limit.to_be_bytes());
-                bytes.extend_from_slice(&meta.queued.to_be_bytes());
-                match &meta.misconfigured {
-                    Some(since) => {
-                        bytes.push(1);
-                        bytes.push(match since.why {
-                            Origin => 0,
-                            Sender => 1,
-                            NotAuthorizedSender => 2,
-                            NotListedFrontend => 3,
-                        });
-                        bytes.extend_from_slice(&since.since.to_be_bytes());
-                    }
-                    None => bytes.push(0),
-                }
-            }
-            MetricsRow::Funnel(funnel) => {
-                bytes.push(FUNNEL_ROW);
-                push_field(&mut bytes, funnel.name.as_bytes());
-                push_counts(&mut bytes, &funnel.counts);
-            }
-        }
-        Cow::Owned(bytes)
+        Cow::Owned(encode(self))
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        self.to_bytes().into_owned()
+        encode(&self)
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        let mut rest = bytes.as_ref();
-        match take_u8(&mut rest) {
-            HOUR_ROW => MetricsRow::Hour(Bucket {
-                start: take_u64(&mut rest),
-                counts: take_counts(&mut rest),
-            }),
-            COUNTER_ROW => MetricsRow::Counters(Meta {
-                counter: take_u64(&mut rest),
-                id_seed: take_u64(&mut rest),
-                bytes: take_u64(&mut rest),
-                batch_limit: take_u64(&mut rest),
-                queued: take_u64(&mut rest),
-                misconfigured: (take_u8(&mut rest) == 1).then(|| MisconfiguredSince {
-                    why: match take_u8(&mut rest) {
-                        0 => Misconfigured::Origin,
-                        1 => Misconfigured::Sender,
-                        3 => Misconfigured::NotListedFrontend,
-                        _ => Misconfigured::NotAuthorizedSender,
-                    },
-                    since: take_u64(&mut rest),
-                }),
-            }),
-            _ => MetricsRow::Funnel(Funnel {
-                name: {
-                    let len = take_len(&mut rest);
-                    take_text(&mut rest, len)
-                },
-                counts: take_counts(&mut rest),
-            }),
-        }
+        decode(&bytes)
     }
 }
 
-/// An hour's row is keyed by its start in nanoseconds, so the counters and the
-/// funnels take the top of the key space, which no hour reaches for another
-/// half a trillion years.
-const COUNTERS_ROW: u64 = u64::MAX;
+/// An hour's row is keyed by its start in nanoseconds, so the funnels take the
+/// top of the key space, which no hour reaches for another half a trillion
+/// years.
 const FUNNEL_BASE: u64 = u64::MAX - u16::MAX as u64 - 1;
+
+/// How deep a notification's metadata may nest: a value in the map is one
+/// level, and each `Array` or `Map` it holds adds one. Eight levels hold more
+/// structure than a service worker's data for one notification needs, and keep
+/// the recursion that measures, stores and reads a value back shallow, so no
+/// metadata an app passes can exhaust the stack of the call that sends it or of
+/// the pull that reads it.
+const METADATA_DEPTH_LIMIT: usize = 8;
 
 const fn funnel_row(funnel: u16) -> u64 {
     FUNNEL_BASE + funnel as u64
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Meta {
-    pub counter: u64,
-    pub id_seed: u64,
-    pub bytes: u64,
-    pub batch_limit: u64,
-    pub queued: u64,
-    pub misconfigured: Option<MisconfiguredSince>,
 }
 
 pub struct Store {
     entries: BTreeMap<EntryKey, Row, Memory>,
     content: BTreeMap<NotificationId, StoredContent, Memory>,
     rows: BTreeMap<u64, MetricsRow, Memory>,
+    state: StableCell<OutboxState, Memory>,
+    /// What Internet Identity accepts in one call, as it last said. Learned
+    /// again after an upgrade.
+    batch_limit: usize,
+    /// Why sending is stopped, and since when. Found again after an upgrade by
+    /// the first send.
+    misconfigured: Option<MisconfiguredSince>,
+    /// The id the next notification without a key gets. It starts at the time
+    /// the canister starts, which is past every id an earlier install or
+    /// version handed out unless it sent more than one per nanosecond.
+    next_unkeyed_notification_id: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -418,23 +320,54 @@ pub enum Event {
 }
 
 impl Store {
-    pub fn new(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories) -> Self {
+    /// Opens the store in its memories. The state cell is read first: where it
+    /// holds no format, the three maps are started empty without reading what
+    /// the memories held, and the cell takes [`STORAGE_FORMAT_VERSION`].
+    ///
+    /// # Panics
+    ///
+    /// Where the cell names a format this version does not know, which a
+    /// later version wrote: reading its maps could not succeed, and starting
+    /// them empty would discard them.
+    pub fn new(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories, now: u64) -> Self {
+        let mut state = StableCell::init(manager.get(memories.state), OutboxState::default());
+        let format = state.get().storage_format_version;
+
+        let (entries, content, rows) = match format {
+            0 => {
+                state.set(OutboxState {
+                    storage_format_version: STORAGE_FORMAT_VERSION,
+                    ..OutboxState::default()
+                });
+                (
+                    BTreeMap::new(manager.get(memories.entries)),
+                    BTreeMap::new(manager.get(memories.content)),
+                    BTreeMap::new(manager.get(memories.metrics)),
+                )
+            }
+            STORAGE_FORMAT_VERSION => (
+                BTreeMap::init(manager.get(memories.entries)),
+                BTreeMap::init(manager.get(memories.content)),
+                BTreeMap::init(manager.get(memories.metrics)),
+            ),
+            _ => panic!("storage format {format} is newer than this version reads"),
+        };
+
         Self {
-            entries: BTreeMap::init(manager.get(memories.entries)),
-            content: BTreeMap::init(manager.get(memories.content)),
-            rows: BTreeMap::init(manager.get(memories.metrics)),
+            entries,
+            content,
+            rows,
+            state,
+            batch_limit: BATCH_GUESS,
+            misconfigured: None,
+            next_unkeyed_notification_id: ids::keyless(now),
         }
     }
 
-    fn meta(&self) -> Meta {
-        match self.rows.get(&COUNTERS_ROW) {
-            Some(MetricsRow::Counters(meta)) => meta,
-            _ => Meta::default(),
-        }
-    }
-
-    fn set_meta(&mut self, meta: Meta) {
-        self.rows.insert(COUNTERS_ROW, MetricsRow::Counters(meta));
+    fn update_state(&mut self, change: impl FnOnce(&mut OutboxState)) {
+        let mut state = *self.state.get();
+        change(&mut state);
+        self.state.set(state);
     }
 
     /// The funnel a notification names, whether or not it is ever queued, so a
@@ -447,7 +380,9 @@ impl Store {
     }
 
     /// Adds a notification, or replaces the one its key already names.
-    /// `None` when the capacity ceiling refused it.
+    /// `None` when the capacity ceiling refused it, in which case nothing was
+    /// evicted and a notification it would have replaced is as it was, or
+    /// when its metadata nests deeper than `METADATA_DEPTH_LIMIT`.
     pub fn add(
         &mut self,
         recipient: Principal,
@@ -456,58 +391,65 @@ impl Store {
         capacity_bytes: u64,
         now: u64,
     ) -> Option<NotificationId> {
+        if let Some(metadata) = &notification.metadata {
+            if !fits_depth(metadata, METADATA_DEPTH_LIMIT) {
+                return None;
+            }
+        }
+
         self.sweep(now);
 
         let funnel = self.funnel_of(&notification);
 
-        let mut meta = self.meta();
-
         let id = match notification.key.as_deref() {
             Some(key) => ids::keyed(recipient, key),
             None => {
-                meta.counter += 1;
-                ids::keyless(meta.id_seed, meta.counter)
+                let id = self.next_unkeyed_notification_id;
+                self.next_unkeyed_notification_id = ids::keyless(id.wrapping_add(1));
+                id
             }
         };
 
         let expires_at = notification.expires_at.unwrap_or(default_expiry);
-        let content = Content {
+        let content = StoredContent {
             title: notification.title,
             body: notification.body,
             url: notification.url,
+            metadata: notification.metadata,
         };
         let size = size_of_content(&content);
 
         // Replacing a notification frees what the old one held, so an app that
         // updates one key forever occupies one notification's worth of room.
-        if let Some(StoredContent(old)) = self.content.get(&id) {
-            meta.bytes = meta.bytes.saturating_sub(size_of_content(&old));
-        }
-        self.set_meta(meta);
-
-        if self.meta().bytes + size > capacity_bytes {
-            self.shed(capacity_bytes, size);
-            if self.meta().bytes + size > capacity_bytes {
-                return None;
-            }
+        let old_size = self.entry_of(id).map_or(0, |(_, old)| old.size);
+        let victims = self.plan_room(id, old_size, size, capacity_bytes)?;
+        for victim in victims {
+            self.evict(victim);
         }
 
-        self.content.insert(id, StoredContent(content));
-        let mut meta = self.meta();
-        meta.bytes += size;
-        self.set_meta(meta);
+        self.content.insert(id, content);
+        self.update_state(|state| {
+            state.stored_content_bytes =
+                (state.stored_content_bytes + size).saturating_sub(old_size);
+        });
 
-        match self.slot_of(id) {
-            // Still on its way out, so the entry stands: what this send brings
-            // is content, a lane and a window of its own.
-            Some(slot) if slot.queued() => {
-                self.rewindow(id, expires_at);
+        let mut has_earlier_delivery = false;
+        match self.slot_of(id).map(|slot| slot.kind) {
+            // Not yet with Internet Identity, so the entry stands, parked with
+            // its retry state where it was refused: what this send brings is
+            // content, and a window of its own.
+            Some(keys::WAITING | keys::PARKED) => {
+                self.rewindow(id, expires_at, size);
                 return Some(id);
             }
-            // Accepted, so Internet Identity holds a notification whose content
-            // has just changed. Sending it again replaces that one.
+            // Out with a batch or accepted, so Internet Identity has, or is
+            // being given, a notification whose content has just changed. A
+            // new send with state of its own replaces that one, and the answer
+            // to the earlier attempt settles nothing. A device woken for the
+            // earlier one may still pull this content.
             Some(_) => {
                 self.unplace(id);
+                has_earlier_delivery = true;
             }
             None => {}
         }
@@ -523,6 +465,9 @@ impl Store {
             queued_hour: (now / HOUR) as u32,
             funnel,
             opened: false,
+            size,
+            dismissed: false,
+            has_earlier_delivery,
         };
         self.place(entry, keys::WAITING, entry.expires_at);
 
@@ -530,7 +475,9 @@ impl Store {
     }
 
     /// When the outbox next has something to do: now, where anything is
-    /// waiting, or the soonest parked entry's turn. Nothing queued, no answer.
+    /// waiting, or else the sooner of the soonest parked entry's turn and the
+    /// soonest accepted entry's expiry, when its content goes. Nothing held, no
+    /// answer.
     pub fn next_due(&self) -> Option<u64> {
         let waiting = (0..LANES).any(|lane| {
             self.entries
@@ -542,11 +489,23 @@ impl Store {
             return Some(0);
         }
 
-        self.entries
+        let parked = self
+            .entries
             .range(EntryKey::parked_start()..=EntryKey::parked_due_by(u64::MAX))
             .find_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry.due_at),
-                Row::Slot(_) => None,
+                _ => None,
+            });
+        [parked, self.next_expiry()].into_iter().flatten().min()
+    }
+
+    /// When the soonest accepted notification expires, and its content goes.
+    pub fn next_expiry(&self) -> Option<u64> {
+        self.entries
+            .range(EntryKey::accepted_start()..=EntryKey::accepted_expired_by(u64::MAX))
+            .find_map(|row| match row.value() {
+                Row::Entry(entry) => Some(entry.expires_at),
+                _ => None,
             })
     }
 
@@ -557,7 +516,7 @@ impl Store {
             .range(EntryKey::parked_start()..=EntryKey::parked_due_by(now))
             .filter_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry),
-                Row::Slot(_) => None,
+                _ => None,
             })
             .collect();
 
@@ -612,63 +571,112 @@ impl Store {
     }
 
     /// Internet Identity took it: nothing more to send, and its content waits
-    /// there for a pull until it expires.
+    /// there for a pull until it expires. Like every answer to a batch, it
+    /// settles nothing for an entry a resend has since replaced.
     pub fn settle(&mut self, entry: &Entry) {
-        self.place(*entry, keys::ACCEPTED, entry.expires_at);
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
+        self.hold(*entry);
     }
 
-    /// One more attempt, later in the notification's window. `false` when this
-    /// was that attempt and the notification is now dropped. One a channel
-    /// reported showing while its batch was out was delivered after all: it is
-    /// settled as accepted, and its content stays until it expires.
-    pub fn park(&mut self, mut entry: Entry, now: u64) -> bool {
+    /// Nothing left to send, and the content waits for a pull until it
+    /// expires.
+    fn hold(&mut self, entry: Entry) {
+        self.place(entry, keys::ACCEPTED, entry.expires_at);
+    }
+
+    /// One more attempt, later in the notification's window. Where this was
+    /// that attempt, the notification is given up on. One the app dismissed is
+    /// not tried again: Internet Identity does not have it, so it is retired,
+    /// and its cancellation is no drop.
+    pub fn park(&mut self, mut entry: Entry, now: u64) {
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
+        if self.is_dismissed(entry.id) {
+            self.retire(entry.id);
+            return;
+        }
         if entry.retried {
-            if self.is_received(&entry) {
-                self.settle(&entry);
-                return true;
-            }
-            self.unplace(entry.id);
-            self.release(entry.id);
-            return false;
+            self.give_up(entry);
+            return;
         }
 
         entry.retried = true;
         entry.due_at = retry_at(now, entry.expires_at);
         self.place(entry, keys::PARKED, entry.due_at);
-        true
+    }
+
+    /// No attempt is left, or none could be made before the notification
+    /// expires. A receipt or an open is evidence a channel showed
+    /// it, so Internet Identity took one of its attempts and the reply was
+    /// lost: it is settled, and counted, as accepted, and its content stays
+    /// until it expires. Without either, it is dropped, and counted as dropped.
+    fn give_up(&mut self, entry: Entry) {
+        if self.has_delivery_evidence(&entry) {
+            self.record_for(&entry, Event::Accepted, 1);
+            self.hold(entry);
+            return;
+        }
+        self.record_for(&entry, Event::Dropped, 1);
+        self.forget(entry.id);
     }
 
     /// Internet Identity asked for this one later, or the application's
     /// configuration refused its batch. Not a refusal of the notification, so
-    /// it does not spend the second attempt.
-    /// The attempt is due by the notification's expiry at the latest, so an
-    /// entry that expires first is cleaned up then rather than at the retry.
+    /// it does not spend the second attempt, and it waits until the retry
+    /// time. A retry at or past its expiry could not be made, so it is given
+    /// up on now. One the app dismissed is not tried again: Internet Identity
+    /// does not have it, so it is retired.
     pub fn defer(&mut self, mut entry: Entry, retry_after: u64) {
-        entry.due_at = retry_after.min(entry.expires_at);
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
+        if self.is_dismissed(entry.id) {
+            self.retire(entry.id);
+            return;
+        }
+        if retry_after >= entry.expires_at {
+            self.give_up(entry);
+            return;
+        }
+        entry.due_at = retry_after;
         self.place(entry, keys::PARKED, entry.due_at);
     }
 
-    /// Nothing was enqueued; the entry goes back unchanged.
+    /// Nothing was enqueued; the entry goes back unchanged, or, where the app
+    /// dismissed it meanwhile, is retired.
     pub fn requeue(&mut self, mut entry: Entry, now: u64) {
+        if !self.is_out_with_batch(entry.id) {
+            return;
+        }
+        if self.is_dismissed(entry.id) {
+            self.retire(entry.id);
+            return;
+        }
         entry.due_at = now;
         self.place(entry, keys::WAITING, entry.expires_at);
     }
 
     /// What a batch may no longer be sent: anything past its expiry, which
     /// Internet Identity would refuse, and anything the app has since
-    /// dismissed. Only an expiry counts as a drop; a dismissal is the app
-    /// getting what it asked for.
+    /// dismissed, which is retired. Only an expiry counts as a drop; a
+    /// dismissal is the app getting what it asked for.
     pub fn sendable(&mut self, batch: Vec<Entry>, now: u64) -> (Vec<Entry>, usize) {
         let mut live = Vec::with_capacity(batch.len());
         let mut expired = 0;
 
         for entry in batch {
-            if entry.expires_at <= now {
+            // A dismissal first: one the app cancelled is no drop, whether or
+            // not its window has closed since.
+            if self.is_dismissed(entry.id) {
+                self.retire(entry.id);
+            } else if entry.expires_at <= now {
                 // Its window closed with Internet Identity never having taken
                 // it, which is the cohort it came in with losing one.
                 self.record_for(&entry, Event::Dropped, 1);
-                self.unplace(entry.id);
-                self.release(entry.id);
+                self.forget(entry.id);
                 expired += 1;
             } else if self.content.contains_key(&entry.id) {
                 live.push(entry);
@@ -688,34 +696,60 @@ impl Store {
             .range(EntryKey::accepted_start()..=EntryKey::accepted_expired_by(now))
             .filter_map(|row| match row.value() {
                 Row::Entry(entry) => Some(entry),
-                Row::Slot(_) => None,
+                _ => None,
             })
             .collect();
 
         for entry in expired {
             // Internet Identity held it and no channel ever showed it, which is
-            // the delivery pipeline's quietest loss.
-            if !entry.received {
+            // the delivery pipeline's quietest loss. One the app dismissed was
+            // not meant to be shown.
+            if !entry.received && !entry.opened && !entry.dismissed {
                 self.record_for(&entry, Event::Dropped, 1);
             }
-            self.unplace(entry.id);
-            self.release(entry.id);
+            self.forget(entry.id);
         }
     }
 
-    /// The app says this no longer needs anyone's attention: it leaves the
-    /// outbox, and its content goes so a pull finds nothing.
+    /// The app says this no longer needs anyone's attention. One Internet
+    /// Identity does not have, waiting or parked, is never sent, and is
+    /// retired. One it has, or is being given, is marked dismissed: Internet Identity
+    /// may wake a device for it, and the device that pulls it leaves it alone
+    /// rather than showing it. Its content stays until it expires, or, for one
+    /// out with a batch, until an answer that does not accept it retires it.
     pub fn dismiss(&mut self, recipient: Principal, key: &str) {
         let id = ids::keyed(recipient, key);
-        self.unplace(id);
-        self.release(id);
+        let Some((slot, mut entry)) = self.entry_of(id) else {
+            return;
+        };
+        entry.dismissed = true;
+        self.entries.insert(slot.key(id), Row::Entry(entry));
+        if slot.kind == keys::WAITING || slot.kind == keys::PARKED {
+            self.retire(id);
+        }
+    }
+
+    /// A dismissed notification that will not be sent: deleted, unless
+    /// Internet Identity has an earlier send under its key, whose devices may
+    /// still pull it. Then its content stays, marked dismissed, until it
+    /// expires.
+    fn retire(&mut self, id: NotificationId) {
+        let Some((_, entry)) = self.entry_of(id) else {
+            return;
+        };
+        if entry.has_earlier_delivery {
+            self.hold(entry);
+        } else {
+            self.forget(id);
+        }
     }
 
     /// Whether this is the first channel to report showing the notification.
     /// Every channel a recipient has is woken for it, so the report comes once
-    /// per channel and the delivery is counted on the first.
-    pub fn mark_received(&mut self, id: NotificationId) -> bool {
-        let Some(slot) = self.slot_of(id) else {
+    /// per channel and the delivery is counted on the first. A notification
+    /// past its expiry is gone, whether or not a sweep has removed it yet.
+    pub fn mark_received(&mut self, id: NotificationId, now: u64) -> bool {
+        let Some(slot) = self.live_slot_of(id, now) else {
             return false;
         };
         let Some(Row::Entry(mut entry)) = self.entries.get(&slot.key(id)) else {
@@ -726,16 +760,16 @@ impl Store {
         }
 
         entry.received = true;
-        self.entries.insert(slot.key(id), Row::Entry(entry));
+        self.place(entry, slot.kind, slot.due_at);
         self.record_for(&entry, Event::Received, 1);
         true
     }
 
     /// Whether this is the first time somebody acted on the notification.
     /// Counted once, like a delivery: several channels may show it, and the
-    /// person opens it on one of them.
-    pub fn mark_opened(&mut self, id: NotificationId) -> bool {
-        let Some(slot) = self.slot_of(id) else {
+    /// person opens it on one of them. Not once it has expired.
+    pub fn mark_opened(&mut self, id: NotificationId, now: u64) -> bool {
+        let Some(slot) = self.live_slot_of(id, now) else {
             return false;
         };
         let Some(Row::Entry(mut entry)) = self.entries.get(&slot.key(id)) else {
@@ -746,28 +780,33 @@ impl Store {
         }
 
         entry.opened = true;
-        self.entries.insert(slot.key(id), Row::Entry(entry));
+        self.place(entry, slot.kind, slot.due_at);
         self.record_for(&entry, Event::Opened, 1);
         true
     }
 
-    pub fn content_of(&self, id: NotificationId) -> Option<Content> {
-        self.content.get(&id).map(|StoredContent(content)| content)
+    /// What a channel may pull: nothing once the notification has expired,
+    /// whether or not a sweep has removed it yet.
+    pub fn content_of(&self, id: NotificationId, now: u64) -> Option<Content> {
+        let (slot, entry) = self.entry_of(id)?;
+        if slot.expires_at <= now {
+            return None;
+        }
+        let stored = self.content.get(&id)?;
+        Some(Content {
+            title: stored.title,
+            body: stored.body,
+            url: stored.url,
+            metadata: stored.metadata,
+            dismissed: entry.dismissed,
+        })
     }
 
-    /// Who this notification is for, for as long as there is one.
-    ///
-    /// The slot answers, and the entry answers for a slot written before slots
-    /// carried a recipient. Both
-    /// go when the content does, so content an app still holds always has a
+    /// Who this notification is for, for as long as there is one. Its slot
+    /// goes when its content does, so content an app still holds always has a
     /// recipient to answer for it.
     pub fn recipient_of(&self, id: NotificationId) -> Option<Principal> {
-        let slot = self.slot_of(id)?;
-        slot.recipient
-            .or_else(|| match self.entries.get(&slot.key(id)) {
-                Some(Row::Entry(entry)) => Some(entry.recipient),
-                _ => None,
-            })
+        self.slot_of(id).map(|slot| slot.recipient)
     }
 
     /// `false` when there is no such notification to have received.
@@ -777,52 +816,36 @@ impl Store {
 
     /// Notifications waiting for Internet Identity to accept them.
     pub fn backlog(&self) -> u64 {
-        self.meta().queued
+        self.state.get().num_notifications_awaiting_acceptance
+    }
+
+    /// What the content map holds, as the capacity ceiling counts it.
+    pub fn stored_content_bytes(&self) -> u64 {
+        self.state.get().stored_content_bytes
     }
 
     pub fn batch_limit(&self) -> usize {
-        self.meta().batch_limit.max(1) as usize
+        self.batch_limit
     }
 
     pub fn set_batch_limit(&mut self, limit: usize) {
-        let mut meta = self.meta();
-        meta.batch_limit = limit as u64;
-        self.set_meta(meta);
+        self.batch_limit = limit.max(1);
     }
 
     pub fn misconfigured(&self) -> Option<MisconfiguredSince> {
-        self.meta().misconfigured
+        self.misconfigured
     }
 
     pub fn note(&mut self, why: Misconfigured, now: u64) {
-        let mut meta = self.meta();
-        if meta.misconfigured.map(|since| since.why) == Some(why) {
+        if self.misconfigured.map(|since| since.why) == Some(why) {
             return;
         }
-        meta.misconfigured = Some(MisconfiguredSince { why, since: now });
-        self.set_meta(meta);
+        self.misconfigured = Some(MisconfiguredSince { why, since: now });
     }
 
     /// Internet Identity took a batch, so nothing is misconfigured any more.
     pub fn clear_misconfigured(&mut self) {
-        let mut meta = self.meta();
-        if meta.misconfigured.is_none() {
-            return;
-        }
-        meta.misconfigured = None;
-        self.set_meta(meta);
-    }
-
-    pub fn is_seeded(&self) -> bool {
-        self.meta().id_seed != 0
-    }
-
-    pub fn seed(&mut self, randomness: &[u8]) {
-        let mut meta = self.meta();
-        if meta.id_seed == 0 {
-            meta.id_seed = ids::seed_from(randomness);
-            self.set_meta(meta);
-        }
+        self.misconfigured = None;
     }
 
     /// Counts an event in the hour a notification came in, which is the hour it
@@ -865,7 +888,6 @@ impl Store {
         let counts = match &mut row {
             MetricsRow::Hour(bucket) => &mut bucket.counts,
             MetricsRow::Funnel(funnel) => &mut funnel.counts,
-            MetricsRow::Counters(_) => return,
         };
         match event {
             Queued => counts.queued += count,
@@ -878,7 +900,6 @@ impl Store {
 
         self.rows.insert(key, row);
 
-        // One row is the counters rather than an hour.
         while self.hour_rows() > KEEP_HOURS {
             let oldest = self.rows.range(..FUNNEL_BASE).next().map(|row| *row.key());
             match oldest {
@@ -895,7 +916,7 @@ impl Store {
             .range(..FUNNEL_BASE)
             .filter_map(|row| match row.value() {
                 MetricsRow::Hour(bucket) => Some(bucket),
-                MetricsRow::Counters(_) | MetricsRow::Funnel(_) => None,
+                MetricsRow::Funnel(_) => None,
             })
             .collect()
     }
@@ -906,10 +927,10 @@ impl Store {
 
     pub fn funnels(&self) -> Vec<Funnel> {
         self.rows
-            .range(FUNNEL_BASE..COUNTERS_ROW)
+            .range(FUNNEL_BASE..)
             .filter_map(|row| match row.value() {
                 MetricsRow::Funnel(funnel) => Some(funnel),
-                MetricsRow::Counters(_) | MetricsRow::Hour(_) => None,
+                MetricsRow::Hour(_) => None,
             })
             .collect()
     }
@@ -918,7 +939,7 @@ impl Store {
     /// before. `0` is no funnel at all.
     pub fn funnel_id(&mut self, name: &str) -> u16 {
         let mut next = funnel_row(1);
-        for row in self.rows.range(FUNNEL_BASE..COUNTERS_ROW) {
+        for row in self.rows.range(FUNNEL_BASE..) {
             if let MetricsRow::Funnel(funnel) = row.value() {
                 if funnel.name == name {
                     return (*row.key() - FUNNEL_BASE) as u16;
@@ -926,7 +947,7 @@ impl Store {
             }
             next = *row.key() + 1;
         }
-        if next == COUNTERS_ROW {
+        if next > funnel_row(u16::MAX) {
             return 0;
         }
 
@@ -945,7 +966,7 @@ impl Store {
     pub fn forget_funnel(&mut self, name: &str) {
         let row = self
             .rows
-            .range(FUNNEL_BASE..COUNTERS_ROW)
+            .range(FUNNEL_BASE..)
             .find_map(|row| match row.value() {
                 MetricsRow::Funnel(funnel) if funnel.name == name => Some(*row.key()),
                 _ => None,
@@ -955,24 +976,23 @@ impl Store {
         }
     }
 
-    /// Carries a fresh window to an entry that is still queued, leaving where it
-    /// stands, when it is due and the lane it was queued in alone.
+    /// Carries the size of its new content, and a fresh window, to an entry
+    /// that is still queued, leaving where it stands, when it is due and the
+    /// lane it was queued in alone.
     ///
     /// An entry that has spent its second attempt keeps the window it was
     /// refused in, so a dormant recipient costs an app one round of refusals
     /// however often it repeats the key. Nothing refused a deferred entry, so a
     /// send that finds one waiting on Internet Identity's own timetable is
     /// given the window it asks for.
-    fn rewindow(&mut self, id: NotificationId, expires_at: u64) {
-        let Some(slot) = self.slot_of(id) else { return };
-        let Some(Row::Entry(mut entry)) = self.entries.get(&slot.key(id)) else {
+    fn rewindow(&mut self, id: NotificationId, expires_at: u64, size: u64) {
+        let Some((slot, mut entry)) = self.entry_of(id) else {
             return;
         };
-        if entry.retried {
-            return;
+        entry.size = size;
+        if !entry.retried {
+            entry.expires_at = expires_at;
         }
-
-        entry.expires_at = expires_at;
         let at = match slot.kind {
             keys::PARKED => entry.due_at,
             _ => entry.expires_at,
@@ -980,17 +1000,45 @@ impl Store {
         self.place(entry, slot.kind, at);
     }
 
-    /// Whether a channel reported showing this notification, on the entry a
-    /// batch carried or on the live one a report made while the batch was out
-    /// updated.
-    fn is_received(&self, entry: &Entry) -> bool {
+    /// Whether a channel reported showing or opening this notification, on
+    /// the entry a batch carried or on the live one a report made while the
+    /// batch was out updated.
+    fn has_delivery_evidence(&self, entry: &Entry) -> bool {
         entry.received
+            || entry.opened
             || self.slot_of(entry.id).is_some_and(|slot| {
                 matches!(
                     self.entries.get(&slot.key(entry.id)),
-                    Some(Row::Entry(live)) if live.received
+                    Some(Row::Entry(live)) if live.received || live.opened
                 )
             })
+    }
+
+    /// Whether this entry is out with a batch, so an answer to that batch is
+    /// its own rather than one for an attempt a resend has since replaced.
+    fn is_out_with_batch(&self, id: NotificationId) -> bool {
+        self.slot_of(id)
+            .is_some_and(|slot| slot.kind == keys::SENDING)
+    }
+
+    /// Whether the app dismissed this notification since it was sent, as its
+    /// live entry says: a batch carries the entry as it was taken.
+    fn is_dismissed(&self, id: NotificationId) -> bool {
+        self.entry_of(id).is_some_and(|(_, entry)| entry.dismissed)
+    }
+
+    /// Where a notification stands, while it has not expired.
+    fn live_slot_of(&self, id: NotificationId, now: u64) -> Option<Slot> {
+        self.slot_of(id).filter(|slot| slot.expires_at > now)
+    }
+
+    /// Where a notification stands, and its entry there.
+    fn entry_of(&self, id: NotificationId) -> Option<(Slot, Entry)> {
+        let slot = self.slot_of(id)?;
+        match self.entries.get(&slot.key(id)) {
+            Some(Row::Entry(entry)) => Some((slot, entry)),
+            _ => None,
+        }
     }
 
     fn slot_of(&self, id: NotificationId) -> Option<Slot> {
@@ -1002,11 +1050,12 @@ impl Store {
 
     /// Puts an entry in one of the orders and records where it went. An entry
     /// coming back from a batch keeps the receipt and the open a channel
-    /// reported while the batch was being sent.
+    /// reported, and the dismissal the app made, while the batch was being
+    /// sent.
     fn place(&mut self, mut entry: Entry, kind: u8, at: u64) {
         let slot = Slot {
             kind,
-            recipient: Some(entry.recipient),
+            recipient: entry.recipient,
             lane: entry.lane,
             expires_at: entry.expires_at,
             due_at: at,
@@ -1014,10 +1063,14 @@ impl Store {
 
         let was = self.slot_of(entry.id);
         if let Some(old) = was {
-            if let Some(Row::Entry(sent)) = self.entries.remove(&old.key(entry.id)) {
+            if let Some(Row::Entry(previous)) = self.entries.remove(&old.key(entry.id)) {
+                if let Some(key) = eviction_key(old.kind, &previous) {
+                    self.entries.remove(&key);
+                }
                 if old.kind == keys::SENDING {
-                    entry.received |= sent.received;
-                    entry.opened |= sent.opened;
+                    entry.received |= previous.received;
+                    entry.opened |= previous.opened;
+                    entry.dismissed |= previous.dismissed;
                 }
             }
         }
@@ -1025,13 +1078,20 @@ impl Store {
         self.entries.insert(slot.key(entry.id), Row::Entry(entry));
         self.entries
             .insert(EntryKey::slot(entry.id), Row::Slot(slot));
+        if let Some(key) = eviction_key(kind, &entry) {
+            self.entries.insert(key, Row::Evictable);
+        }
         self.count(was.is_some_and(|old| old.queued()), slot.queued());
     }
 
     /// Takes an entry out of every order it is in.
     fn unplace(&mut self, id: NotificationId) {
         let Some(slot) = self.slot_of(id) else { return };
-        self.entries.remove(&slot.key(id));
+        if let Some(Row::Entry(entry)) = self.entries.remove(&slot.key(id)) {
+            if let Some(key) = eviction_key(slot.kind, &entry) {
+                self.entries.remove(&key);
+            }
+        }
         self.entries.remove(&EntryKey::slot(id));
         self.count(slot.queued(), false);
     }
@@ -1040,64 +1100,96 @@ impl Store {
         if was_queued == is_queued {
             return;
         }
-        let mut meta = self.meta();
-        meta.queued = if is_queued {
-            meta.queued + 1
-        } else {
-            meta.queued.saturating_sub(1)
+        self.update_state(|state| {
+            state.num_notifications_awaiting_acceptance = if is_queued {
+                state.num_notifications_awaiting_acceptance + 1
+            } else {
+                state
+                    .num_notifications_awaiting_acceptance
+                    .saturating_sub(1)
+            };
+        });
+    }
+
+    /// Takes a notification out of every order it is in, and its content
+    /// with it.
+    fn forget(&mut self, id: NotificationId) {
+        let size = self.entry_of(id).map_or(0, |(_, entry)| entry.size);
+        self.unplace(id);
+        if self.content.remove(&id).is_some() {
+            self.update_state(|state| {
+                state.stored_content_bytes = state.stored_content_bytes.saturating_sub(size);
+            });
+        }
+    }
+
+    /// Makes room by deleting a notification. One no channel has shown is the
+    /// cohort it came in with losing one, whether Internet Identity took it or
+    /// not, and whether or not the app dismissed it.
+    fn evict(&mut self, id: NotificationId) {
+        let Some((_, entry)) = self.entry_of(id) else {
+            return;
         };
-        self.set_meta(meta);
-    }
-
-    fn release(&mut self, id: NotificationId) {
-        if let Some(StoredContent(content)) = self.content.remove(&id) {
-            let mut meta = self.meta();
-            meta.bytes = meta.bytes.saturating_sub(size_of_content(&content));
-            self.set_meta(meta);
+        if !entry.received && !entry.opened {
+            self.record_for(&entry, Event::Dropped, 1);
         }
+        self.forget(id);
     }
 
-    /// Sheds the outbox, waiting and parked entries alike: the lowest lane
-    /// first, and within a lane the soonest to expire first. Never accepted
-    /// content or a batch that is out: a pull has to find it.
-    fn shed(&mut self, capacity_bytes: u64, needed: u64) {
-        for lane in (0..LANES).rev() {
-            let mut parked: Vec<Entry> = self
-                .entries
-                .range(EntryKey::parked_start()..=EntryKey::parked_due_by(u64::MAX))
-                .filter_map(|row| match row.value() {
-                    Row::Entry(entry) if entry.lane == lane => Some(entry),
-                    _ => None,
-                })
-                .collect();
-            parked.sort_by_key(|entry| std::cmp::Reverse((entry.expires_at, entry.id)));
+    /// What to evict so `size` bytes of new content fit, in place of the
+    /// `old_size` bytes `replaced` holds, without evicting `replaced` itself.
+    /// Nothing is evicted here, so a send that cannot fit changes nothing.
+    ///
+    /// Victims come in eviction order, and only as many as the room takes:
+    /// waiting and parked notifications no channel has shown first, the least
+    /// urgent lane first and the soonest to expire within it; then, as a last
+    /// resort, accepted ones and those a channel has shown, the soonest to
+    /// expire first. A device that wakes late for one old accepted
+    /// notification costs less than every device missing a new one, and
+    /// accepted content is at most a day old. A batch out with Internet
+    /// Identity is never evicted. `None` when evicting every candidate would
+    /// still not make the room.
+    fn plan_room(
+        &self,
+        replaced: NotificationId,
+        old_size: u64,
+        size: u64,
+        capacity_bytes: u64,
+    ) -> Option<Vec<NotificationId>> {
+        let fits =
+            |freed: u64| self.stored_content_bytes() + size <= capacity_bytes + old_size + freed;
 
-            while self.meta().bytes + needed > capacity_bytes {
-                let waiting = self
-                    .entries
-                    .range(EntryKey::lane_start(lane)..=EntryKey::lane_end(lane))
-                    .next()
-                    .and_then(|row| match row.value() {
-                        Row::Entry(entry) => Some(entry),
-                        Row::Slot(_) => None,
-                    });
-                let victim = match (waiting, parked.last()) {
-                    (Some(waiting), Some(soonest_parked))
-                        if soonest_parked.expires_at < waiting.expires_at =>
-                    {
-                        parked.pop()
-                    }
-                    (Some(waiting), _) => Some(waiting),
-                    (None, _) => parked.pop(),
-                };
-                let Some(victim) = victim else {
-                    break;
-                };
-
-                self.unplace(victim.id);
-                self.release(victim.id);
+        let mut victims = Vec::new();
+        let mut freed = 0;
+        for row in self
+            .entries
+            .range(EntryKey::eviction_start()..=EntryKey::eviction_end())
+        {
+            if fits(freed) {
+                break;
             }
+            let id = row.key().id();
+            if id == replaced {
+                continue;
+            }
+            freed += self.entry_of(id).map_or(0, |(_, entry)| entry.size);
+            victims.push(id);
         }
+
+        fits(freed).then_some(victims)
+    }
+}
+
+/// Where an entry in `kind` stands in the eviction order: waiting and parked
+/// ones no channel has shown by lane and expiry, accepted ones and those a
+/// channel has shown as the last resort, and one out with a batch nowhere.
+fn eviction_key(kind: u8, entry: &Entry) -> Option<EntryKey> {
+    match kind {
+        keys::SENDING => None,
+        keys::WAITING | keys::PARKED if !entry.received && !entry.opened => {
+            Some(EntryKey::evictable(entry.lane, entry.expires_at, entry.id))
+        }
+        _ => Some(EntryKey::last_resort(entry.expires_at, entry.id)),
     }
 }
 
@@ -1112,15 +1204,68 @@ pub fn lane_of(urgency: Option<crate::types::Urgency>) -> usize {
     }
 }
 
-fn size_of_content(content: &Content) -> u64 {
-    (content.title.len() + content.body.len() + content.url.as_ref().map_or(0, String::len) + 64)
-        as u64
+fn size_of_content(content: &StoredContent) -> u64 {
+    (content.title.len()
+        + content.body.len()
+        + content.url.as_ref().map_or(0, String::len)
+        + content.metadata.as_deref().map_or(0, size_of_map)
+        + 64) as u64
+}
+
+/// What every metadata value and every map entry costs on top of what it
+/// holds, so metadata of many empty values counts for what storing it takes.
+const METADATA_OVERHEAD_BYTES: usize = 8;
+
+/// The bytes a map's names and values hold, all the way down.
+fn size_of_map(entries: &[(String, Value)]) -> usize {
+    entries
+        .iter()
+        .map(|(name, value)| METADATA_OVERHEAD_BYTES + name.len() + size_of_value(value))
+        .sum()
+}
+
+fn size_of_value(value: &Value) -> usize {
+    use Value::*;
+
+    METADATA_OVERHEAD_BYTES
+        + match value {
+            Blob(bytes) => bytes.len(),
+            Text(text) => text.len(),
+            Nat(nat) => nat.0.to_bytes_le().len(),
+            Int(int) => int.0.to_signed_bytes_le().len(),
+            Array(values) => values.iter().map(size_of_value).sum(),
+            Map(entries) => size_of_map(entries),
+        }
+}
+
+/// Whether every value in a map nests no deeper than `levels`. Stops at the
+/// limit rather than measuring the whole depth, so a value of any depth is
+/// refused without recursing through it.
+fn fits_depth(entries: &[(String, Value)], levels: usize) -> bool {
+    entries
+        .iter()
+        .all(|(_, value)| value_fits_depth(value, levels))
+}
+
+fn value_fits_depth(value: &Value, levels: usize) -> bool {
+    use Value::*;
+
+    if levels == 0 {
+        return false;
+    }
+    match value {
+        Blob(_) | Text(_) | Nat(_) | Int(_) => true,
+        Array(values) => values
+            .iter()
+            .all(|value| value_fits_depth(value, levels - 1)),
+        Map(entries) => fits_depth(entries, levels - 1),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Urgency;
+    use crate::types::{Counts, Urgency};
 
     fn counts() -> Counts {
         // Distinct per field, so a transposed pair cannot round-trip.
@@ -1147,34 +1292,13 @@ mod tests {
     }
 
     #[test]
-    fn a_counters_row_round_trips() {
-        row_round_trip(MetricsRow::Counters(Meta {
-            counter: 1,
-            id_seed: 2,
-            bytes: 3,
-            batch_limit: 4,
-            queued: 5,
-            misconfigured: None,
-        }));
-    }
-
-    #[test]
-    fn a_counters_row_round_trips_every_reason_it_is_misconfigured() {
-        for why in [
-            Misconfigured::Origin,
-            Misconfigured::Sender,
-            Misconfigured::NotAuthorizedSender,
-            Misconfigured::NotListedFrontend,
-        ] {
-            row_round_trip(MetricsRow::Counters(Meta {
-                counter: 1,
-                id_seed: 2,
-                bytes: 3,
-                batch_limit: 4,
-                queued: 5,
-                misconfigured: Some(MisconfiguredSince { why, since: 9 }),
-            }));
-        }
+    fn the_outbox_state_round_trips() {
+        let state = OutboxState {
+            storage_format_version: STORAGE_FORMAT_VERSION,
+            stored_content_bytes: 3,
+            num_notifications_awaiting_acceptance: 4,
+        };
+        assert_eq!(OutboxState::from_bytes(state.to_bytes()), state);
     }
 
     #[test]
@@ -1219,103 +1343,182 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_says_who_its_notification_is_for_and_an_older_row_still_reads() {
-        let slot = Slot {
+    fn a_slot_says_who_its_notification_is_for() {
+        let row = Row::Slot(Slot {
             kind: keys::ACCEPTED,
             lane: 1,
             expires_at: 7,
             due_at: 9,
-            recipient: Some(Principal::from_slice(&[1, 2, 3])),
-        };
-        let row = Row::Slot(slot);
-        let bytes = row.to_bytes().into_owned();
-        assert_eq!(Row::from_bytes(Cow::Owned(bytes.clone())), row);
-
-        // A row written before slots carried a recipient is the same bytes
-        // without one, and the entry it stands for answers for it instead.
-        let Row::Slot(older) = Row::from_bytes(Cow::Owned(bytes[..19].to_vec())) else {
-            panic!("a slot row");
-        };
-        assert_eq!(older.recipient, None);
-        assert_eq!(
-            (older.kind, older.lane, older.expires_at, older.due_at),
-            (slot.kind, slot.lane, slot.expires_at, slot.due_at)
-        );
+            recipient: Principal::from_slice(&[1, 2, 3]),
+        });
+        assert_eq!(Row::from_bytes(row.to_bytes()), row);
     }
 
-    fn round_trip(content: Content) {
-        let stored = StoredContent(content);
+    #[test]
+    fn the_widest_row_fits_its_bound() {
+        let widest = Row::Entry(Entry {
+            id: u64::MAX,
+            recipient: Principal::from_slice(&[u8::MAX; 29]),
+            lane: u8::MAX,
+            expires_at: u64::MAX,
+            due_at: u64::MAX,
+            retried: true,
+            received: true,
+            queued_hour: u32::MAX,
+            funnel: u16::MAX,
+            opened: true,
+            size: u64::MAX,
+            dismissed: true,
+            has_earlier_delivery: true,
+        });
+        let widest_slot = Row::Slot(Slot {
+            kind: u8::MAX,
+            lane: u8::MAX,
+            expires_at: u64::MAX,
+            due_at: u64::MAX,
+            recipient: Principal::from_slice(&[u8::MAX; 29]),
+        });
+
+        assert_eq!(widest.to_bytes().len(), ROW_MAX_BYTES as usize);
+        assert!(widest_slot.to_bytes().len() <= ROW_MAX_BYTES as usize);
+    }
+
+    fn round_trip(stored: StoredContent) {
         let bytes = stored.to_bytes();
         assert_eq!(StoredContent::from_bytes(bytes), stored);
     }
 
     #[test]
     fn content_round_trips() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "New message".into(),
             body: "See you at six".into(),
             url: Some("/chats/7".into()),
+            metadata: None,
         });
     }
 
     #[test]
     fn content_round_trips_without_a_url() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "New message".into(),
             body: "See you at six".into(),
             url: None,
+            metadata: None,
         });
     }
 
     #[test]
     fn an_empty_url_is_not_a_missing_one() {
-        let empty = StoredContent(Content {
+        let empty = StoredContent {
             title: String::new(),
             body: String::new(),
             url: Some(String::new()),
-        });
-        let missing = StoredContent(Content {
+            metadata: None,
+        };
+        let missing = StoredContent {
             title: String::new(),
             body: String::new(),
             url: None,
-        });
+            metadata: None,
+        };
 
         assert_ne!(empty.to_bytes(), missing.to_bytes());
         assert_eq!(
-            StoredContent::from_bytes(empty.to_bytes()).0.url,
+            StoredContent::from_bytes(empty.to_bytes()).url,
             Some(String::new())
         );
-        assert_eq!(StoredContent::from_bytes(missing.to_bytes()).0.url, None);
+        assert_eq!(StoredContent::from_bytes(missing.to_bytes()).url, None);
+    }
+
+    #[test]
+    fn content_round_trips_its_metadata() {
+        round_trip(StoredContent {
+            title: "New message".into(),
+            body: "See you at six".into(),
+            url: Some("/chats/7".into()),
+            metadata: Some(every_kind_of_value()),
+        });
+    }
+
+    /// One of each ICRC-3 value, nested.
+    fn every_kind_of_value() -> Vec<(String, Value)> {
+        vec![
+            ("from".into(), Value::Text("alice".into())),
+            ("avatar".into(), Value::Blob(vec![0, 1, 255])),
+            ("unread".into(), Value::Nat(candid::Nat::from(12_u32))),
+            ("offset".into(), Value::Int(candid::Int::from(-3))),
+            (
+                "thread".into(),
+                Value::Array(vec![Value::Map(vec![(
+                    "id".into(),
+                    Value::Text("7".into()),
+                )])]),
+            ),
+        ]
+    }
+
+    #[test]
+    fn content_round_trips_metadata_without_a_url() {
+        round_trip(StoredContent {
+            title: "New message".into(),
+            body: "See you at six".into(),
+            url: None,
+            metadata: Some(vec![("from".into(), Value::Text("alice".into()))]),
+        });
+    }
+
+    #[test]
+    fn empty_metadata_is_not_missing_metadata() {
+        let content = |metadata| StoredContent {
+            title: String::new(),
+            body: String::new(),
+            url: None,
+            metadata,
+        };
+
+        assert_eq!(
+            StoredContent::from_bytes(content(Some(Vec::new())).to_bytes()).metadata,
+            Some(Vec::new())
+        );
+        assert_eq!(
+            StoredContent::from_bytes(content(None).to_bytes()).metadata,
+            None
+        );
     }
 
     #[test]
     fn content_round_trips_text_that_is_not_ascii() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "Diner om zes? 🍝".into(),
             body: "Ja — tot dan".into(),
             url: Some("/chats/zes?q=één".into()),
+            metadata: None,
         });
     }
 
     #[test]
     fn content_round_trips_past_a_page() {
-        round_trip(Content {
+        round_trip(StoredContent {
             title: "x".repeat(4_096),
             body: "y".repeat(16_384),
             url: Some("z".repeat(1_024)),
+            metadata: None,
         });
     }
 
     #[test]
     fn content_costs_its_own_length() {
-        let stored = StoredContent(Content {
+        let stored = StoredContent {
             title: "ab".into(),
             body: "cde".into(),
             url: Some("f".into()),
-        });
+            metadata: None,
+        };
 
-        // Three lengths and the bytes they count, and nothing besides.
-        assert_eq!(stored.to_bytes().len(), 12 + 2 + 3 + 1);
+        // A byte for the array of fields, a byte ahead of each text and the
+        // text itself. No metadata, the last field, costs nothing.
+        assert_eq!(stored.to_bytes().len(), 1 + (1 + 2) + (1 + 3) + (1 + 1));
     }
 
     const HOUR: u64 = 3_600_000_000_000;
@@ -1325,13 +1528,32 @@ mod tests {
         entries: MemoryId::new(0),
         content: MemoryId::new(1),
         metrics: MemoryId::new(2),
+        state: MemoryId::new(3),
     };
 
     /// Off-canister, `DefaultMemoryImpl` is a plain vector, so the whole store
     /// runs in a test without a replica.
     fn store() -> Store {
         let manager = Box::leak(Box::new(MemoryManager::init(DefaultMemoryImpl::default())));
-        Store::new(manager, MEMORY_IDS)
+        Store::new(manager, MEMORY_IDS, 0)
+    }
+
+    /// Every acceptance the store has counted, in whichever hour.
+    fn accepted(store: &Store) -> u64 {
+        store
+            .hours()
+            .iter()
+            .map(|bucket| bucket.counts.accepted)
+            .sum()
+    }
+
+    /// Every drop the store has counted, in whichever hour.
+    fn dropped(store: &Store) -> u64 {
+        store
+            .hours()
+            .iter()
+            .map(|bucket| bucket.counts.dropped)
+            .sum()
     }
 
     fn alice() -> Principal {
@@ -1348,28 +1570,6 @@ mod tests {
         }
     }
 
-    /// A row an earlier version wrote carries no recipient, and a batch taking
-    /// its entry leaves it answerable.
-    #[test]
-    fn a_row_written_before_slots_carried_a_recipient_still_answers_mid_batch() {
-        let mut store = store();
-        let id = store
-            .add(alice(), note("one", Some("k"), None), HOUR, ROOMY, 0)
-            .expect("room for it");
-        let slot = store.slot_of(id).expect("a slot");
-        store.entries.insert(
-            EntryKey::slot(id),
-            Row::Slot(Slot {
-                recipient: None,
-                ..slot
-            }),
-        );
-
-        assert_eq!(store.take(10).len(), 1, "the entry leaves with the batch");
-
-        assert_eq!(store.recipient_of(id), Some(alice()));
-    }
-
     #[test]
     fn the_same_key_replaces_rather_than_adds() {
         let mut store = store();
@@ -1377,7 +1577,7 @@ mod tests {
         let second = store.add(alice(), note("two", Some("k"), None), HOUR, ROOMY, 0);
 
         assert_eq!(first, second);
-        assert_eq!(store.content_of(first.unwrap()).unwrap().title, "two");
+        assert_eq!(store.content_of(first.unwrap(), 0).unwrap().title, "two");
         assert_eq!(store.take(10).len(), 1, "one entry, not two");
     }
 
@@ -1423,7 +1623,8 @@ mod tests {
             .unwrap();
 
         let first = store.take(10);
-        assert!(store.park(first[0], 0));
+        store.park(first[0], 0);
+        assert_eq!(store.backlog(), 1, "parked, not dropped");
 
         store.promote(HOUR);
         assert!(store.take(10).is_empty(), "not due yet");
@@ -1435,12 +1636,13 @@ mod tests {
             second[0].due_at < second[0].expires_at,
             "the attempt lands before the expiry it is for"
         );
+        store.park(second[0], 20 * HOUR);
         assert!(
-            !store.park(second[0], 20 * HOUR),
+            store.content_of(id, 0).is_none(),
             "a second refusal drops it"
         );
-        assert!(store.content_of(id).is_none());
         assert_eq!(store.backlog(), 0);
+        assert_eq!(store.hours()[0].counts.dropped, 1, "counted once");
     }
 
     #[test]
@@ -1480,14 +1682,14 @@ mod tests {
 
         let kept = campaign
             .iter()
-            .filter(|id| store.content_of(**id).is_some())
+            .filter(|id| store.content_of(**id, 0).is_some())
             .count();
         assert!(
             kept < campaign.len(),
             "the campaign paid for the room: {kept} of {} still held",
             campaign.len()
         );
-        assert!(store.content_of(urgent).is_some());
+        assert!(store.content_of(urgent, 0).is_some());
         assert_eq!(store.backlog() as usize, kept + 1, "what is shed is gone");
     }
 
@@ -1497,7 +1699,7 @@ mod tests {
         let size = {
             let mut probe = store();
             probe.add(alice(), note("x", Some("probe"), None), HOUR, ROOMY, 0);
-            probe.meta().bytes
+            probe.stored_content_bytes()
         };
         let mut store = store();
         let capacity = 4 * size;
@@ -1536,14 +1738,31 @@ mod tests {
     }
 
     #[test]
-    fn a_deferral_past_the_expiry_is_due_at_the_expiry() {
+    fn a_deferral_to_or_past_the_expiry_drops_it_now() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let entry = store.take(1).pop().unwrap();
+
+        store.defer(entry, HOUR);
+
+        assert!(!store.holds(id));
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(dropped(&store), 1);
+        assert_eq!(store.next_due(), None, "nothing to wake for");
+    }
+
+    #[test]
+    fn a_deferral_inside_the_window_waits_for_the_retry_time() {
         let mut store = store();
         store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
         let entry = store.take(1).pop().unwrap();
 
-        store.defer(entry, HOUR + MINUTE);
+        store.defer(entry, HOUR - 1);
 
-        assert_eq!(store.next_due(), Some(HOUR));
+        assert_eq!(store.next_due(), Some(HOUR - 1));
+        assert_eq!(dropped(&store), 0);
     }
 
     #[test]
@@ -1553,43 +1772,372 @@ mod tests {
             .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
             .unwrap();
         let first = store.take(10).pop().unwrap();
-        assert!(store.park(first, 0));
+        store.park(first, 0);
         store.promote(30 * HOUR - 1);
         let second = store.take(10).pop().unwrap();
 
-        assert!(store.mark_received(id), "a channel shows it mid-call");
-        assert!(store.park(second, 30 * HOUR - 1), "delivered, not dropped");
+        assert!(store.mark_received(id, 0), "a channel shows it mid-call");
+        store.park(second, 30 * HOUR - 1);
 
         assert!(store.holds(id), "kept for the devices still to pull it");
         assert_eq!(store.backlog(), 0, "nothing left to send");
+        assert_eq!(accepted(&store), 1, "and counted as taken");
         store.sweep(30 * HOUR);
         assert!(!store.holds(id), "until it expires");
         assert_eq!(store.hours()[0].counts.dropped, 0);
     }
 
     #[test]
-    fn a_sweep_frees_the_room_accepted_content_was_holding() {
+    fn an_open_during_the_second_attempt_settles_it_as_accepted() {
         let mut store = store();
-        // Room for one notification and no more.
-        let tiny = 100;
+        let id = store
+            .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10).pop().unwrap();
+        store.park(first, 0);
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10).pop().unwrap();
 
-        let filler = store
-            .add(alice(), note("filler", Some("f"), None), HOUR, tiny, 0)
-            .expect("the first one fits");
-        let batch = store.take(10);
-        store.settle(&batch[0]);
+        assert!(store.mark_opened(id, 0), "somebody acts on it mid-call");
+        store.park(second, 30 * HOUR - 1);
 
-        // At the ceiling with nothing left to shed, because accepted content
-        // is never shed.
+        assert!(store.holds(id));
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(accepted(&store), 1);
+        store.sweep(30 * HOUR);
+        assert_eq!(dropped(&store), 0, "an open is a delivery");
+    }
+
+    /// A notification that costs exactly `bytes` toward the ceiling: its
+    /// title, and the fixed cost of 64.
+    fn sized(key: &str, bytes: u64) -> Notification {
+        Notification {
+            title: "x".repeat(bytes as usize - 64),
+            key: Some(key.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn accepted_content_is_evicted_only_when_nothing_else_makes_room() {
+        let mut store = store();
+        let capacity = 156;
+        let accepted = store
+            .add(alice(), sized("accepted", 90), HOUR, capacity, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+        let parked = store
+            .add(alice(), sized("parked", 66), HOUR, capacity, 0)
+            .unwrap();
+        let refused = store.take(10).pop().unwrap();
+        store.park(refused, 0);
+
+        let new = store
+            .add(alice(), sized("new", 80), HOUR, capacity, 0)
+            .expect("room is made for it");
+
+        assert!(!store.holds(parked), "the parked one goes first");
+        assert!(
+            !store.holds(accepted),
+            "and the accepted one when that is not enough"
+        );
+        assert!(store.holds(new));
+        assert_eq!(store.stored_content_bytes(), 80);
+    }
+
+    #[test]
+    fn a_send_that_cannot_fit_evicts_nothing() {
+        let mut store = store();
+        let capacity = 156;
+        store.add(alice(), sized("sending", 90), HOUR, capacity, 0);
+        let _out_with_a_batch = store.take(10);
+        let parked = store
+            .add(alice(), sized("parked", 66), HOUR, capacity, 0)
+            .unwrap();
+        let refused = store.take(10).pop().unwrap();
+        store.park(refused, 0);
+
         assert!(store
-            .add(alice(), note("x", Some("x"), None), HOUR, tiny, 0)
+            .add(alice(), sized("new", 80), HOUR, capacity, 0)
             .is_none());
 
-        // Past the filler's expiry there is room again, and the add sweeps.
+        assert!(store.holds(parked), "evicting it alone would not make room");
+        assert_eq!(store.stored_content_bytes(), 156);
+    }
+
+    #[test]
+    fn a_replacement_counts_its_old_size_once_and_is_never_its_own_victim() {
+        let mut store = store();
+        let capacity = 132;
+        let replaced = store
+            .add(alice(), sized("replaced", 66), HOUR, capacity, 0)
+            .unwrap();
+        let other = store
+            .add(alice(), sized("other", 66), HOUR, capacity, 0)
+            .unwrap();
+
+        store
+            .add(alice(), sized("replaced", 100), HOUR, capacity, 0)
+            .expect("room is made for it");
+
+        assert!(!store.holds(other));
+        assert_eq!(
+            store
+                .content_of(replaced, 0)
+                .map(|content| content.title.len()),
+            Some(100 - 64)
+        );
+        assert_eq!(store.stored_content_bytes(), 100);
+    }
+
+    #[test]
+    fn a_refused_replacement_leaves_the_old_content_and_its_count() {
+        let mut store = store();
+        let capacity = 132;
+        let replaced = store
+            .add(alice(), sized("replaced", 66), HOUR, capacity, 0)
+            .unwrap();
+        let refused = store.take(10).pop().unwrap();
+        store.park(refused, 0);
+        store.add(alice(), sized("sending", 66), HOUR, capacity, 0);
+        let _out_with_a_batch = store.take(10);
+
         assert!(store
-            .add(alice(), note("x", Some("x"), None), 2 * HOUR, tiny, HOUR)
+            .add(alice(), sized("replaced", 140), HOUR, capacity, 0)
+            .is_none());
+
+        assert_eq!(
+            store
+                .content_of(replaced, 0)
+                .map(|content| content.title.len()),
+            Some(66 - 64)
+        );
+        assert_eq!(store.stored_content_bytes(), 132);
+    }
+
+    /// Every notification not out with a batch has one row in the eviction
+    /// order, at the key its entry gives, and nothing else has one.
+    fn assert_eviction_order_matches(store: &Store) {
+        let mut expected: Vec<EntryKey> = store
+            .entries
+            .range(EntryKey::slot(0)..=EntryKey::slot(u64::MAX))
+            .filter_map(|row| match row.value() {
+                Row::Slot(slot) => {
+                    let id = row.key().id();
+                    match store.entries.get(&slot.key(id)) {
+                        Some(Row::Entry(entry)) => eviction_key(slot.kind, &entry),
+                        _ => panic!("a slot without its entry"),
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        expected.sort_by_key(|key| key.to_bytes().into_owned());
+        let actual: Vec<EntryKey> = store
+            .entries
+            .range(EntryKey::eviction_start()..=EntryKey::eviction_end())
+            .map(|row| *row.key())
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn the_eviction_order_follows_every_move() {
+        let mut store = store();
+        let add = |store: &mut Store, key: &str, expires_at: u64, now: u64| {
+            store
+                .add(alice(), note(key, Some(key), None), expires_at, ROOMY, now)
+                .unwrap()
+        };
+
+        let shown = add(&mut store, "shown", HOUR, 0);
+        let parked = add(&mut store, "parked", 2 * HOUR, 0);
+        let deferred = add(&mut store, "deferred", 2 * HOUR, 0);
+        let accepted = add(&mut store, "accepted", HOUR, 0);
+        assert_eviction_order_matches(&store);
+
+        let batch = store.take(10);
+        assert_eviction_order_matches(&store);
+        for entry in batch {
+            match entry.id {
+                id if id == parked => store.park(entry, 0),
+                id if id == deferred => store.defer(entry, MINUTE),
+                id if id == accepted => store.settle(&entry),
+                _ => store.requeue(entry, 0),
+            }
+        }
+        assert_eviction_order_matches(&store);
+
+        assert!(store.mark_received(shown, 0));
+        assert!(store.mark_opened(accepted, 0));
+        add(&mut store, "parked", 3 * HOUR, MINUTE);
+        add(&mut store, "shown", 3 * HOUR, MINUTE);
+        add(&mut store, "accepted", 3 * HOUR, MINUTE);
+        store.dismiss(alice(), "deferred");
+        assert_eviction_order_matches(&store);
+
+        store.promote(MINUTE);
+        let retry = store.take(10);
+        let (live, _) = store.sendable(retry, MINUTE);
+        for entry in live {
+            store.settle(&entry);
+        }
+        assert_eviction_order_matches(&store);
+
+        store.sweep(4 * HOUR);
+        assert_eviction_order_matches(&store);
+    }
+
+    #[test]
+    fn a_notification_a_channel_has_shown_is_evicted_only_as_a_last_resort() {
+        let mut store = store();
+        let capacity = 132;
+        let mut shown_note = sized("shown", 66);
+        shown_note.urgency = Some(Urgency::VeryLow);
+        let shown = store.add(alice(), shown_note, HOUR, capacity, 0).unwrap();
+        assert!(store.mark_received(shown, 0));
+        let mut urgent_note = sized("urgent", 66);
+        urgent_note.urgency = Some(Urgency::High);
+        let urgent = store.add(alice(), urgent_note, HOUR, capacity, 0).unwrap();
+
+        store
+            .add(alice(), sized("new", 66), HOUR, capacity, 0)
+            .expect("room is made for it");
+
+        assert!(store.holds(shown), "a device may still pull it");
+        assert!(!store.holds(urgent));
+    }
+
+    #[test]
+    fn metadata_counts_toward_the_ceiling() {
+        let mut store = store();
+        // Room for the notification on its own, and not for its metadata too.
+        let tiny = 100;
+
+        // A hundred and four bytes, most of them nested two levels down.
+        let heavy = Notification {
+            metadata: Some(vec![(
+                "m".into(),
+                Value::Array(vec![Value::Map(vec![(
+                    "n".into(),
+                    Value::Text("m".repeat(62)),
+                )])]),
+            )]),
+            ..note("x", Some("x"), None)
+        };
+        assert!(store.add(alice(), heavy, HOUR, tiny, 0).is_none());
+        assert!(store
+            .add(alice(), note("x", Some("x"), None), HOUR, tiny, 0)
             .is_some());
-        assert!(!store.holds(filler), "it expired an hour ago");
+        assert_eq!(
+            store.stored_content_bytes(),
+            1 + 4 + 64,
+            "title, body and the fixed cost"
+        );
+    }
+
+    #[test]
+    fn metadata_costs_every_name_and_value_it_holds() {
+        // from + alice, avatar + three bytes, unread + one byte, offset + one
+        // byte, thread + id + 7, and eight bytes for each of the six map
+        // entries and seven values.
+        assert_eq!(
+            size_of_map(&every_kind_of_value()),
+            9 + 9 + 7 + 7 + 9 + 8 * (6 + 7)
+        );
+    }
+
+    #[test]
+    fn metadata_of_many_empty_values_counts_what_storing_them_takes() {
+        let mut store = store();
+        let room = 1_000;
+        let wide = |key: &str, value: Value| Notification {
+            metadata: Some(vec![("m".into(), value)]),
+            ..note("x", Some(key), None)
+        };
+
+        assert!(store
+            .add(
+                alice(),
+                wide("array", Value::Array(vec![Value::Text(String::new()); 200])),
+                HOUR,
+                room,
+                0,
+            )
+            .is_none());
+        assert!(store
+            .add(
+                alice(),
+                wide(
+                    "map",
+                    Value::Map(vec![(String::new(), Value::Blob(Vec::new())); 100])
+                ),
+                HOUR,
+                room,
+                0,
+            )
+            .is_none());
+        assert!(store
+            .add(alice(), note("x", Some("x"), None), HOUR, room, 0)
+            .is_some());
+    }
+
+    #[test]
+    fn a_number_costs_its_little_endian_or_twos_complement_bytes() {
+        let nat = |value: candid::Nat| size_of_value(&Value::Nat(value)) - METADATA_OVERHEAD_BYTES;
+        let int = |value: candid::Int| size_of_value(&Value::Int(value)) - METADATA_OVERHEAD_BYTES;
+        let large = candid::Nat(candid::Nat::from(1_u8).0 << (8 * 4_096_usize));
+        let half = candid::Int::from(large.clone()) / candid::Int::from(2);
+        let one = || candid::Int::from(1);
+
+        assert_eq!(nat(0_u8.into()), 1);
+        assert_eq!(nat(255_u8.into()), 1);
+        assert_eq!(nat(256_u16.into()), 2);
+        assert_eq!(nat(65_535_u16.into()), 2);
+        assert_eq!(nat(65_536_u32.into()), 3);
+        assert_eq!(nat(u64::MAX.into()), 8);
+        assert_eq!(nat(candid::Nat::from(u64::MAX) + 1_u8), 9);
+        assert_eq!(nat(large.clone() - 1_u8), 4_096);
+        assert_eq!(nat(large), 4_097);
+
+        assert_eq!(int(0.into()), 1);
+        assert_eq!(int(127.into()), 1);
+        assert_eq!(int(128.into()), 2);
+        assert_eq!(int((-128).into()), 1);
+        assert_eq!(int((-129).into()), 2);
+        assert_eq!(int(32_767.into()), 2);
+        assert_eq!(int((-32_768).into()), 2);
+        assert_eq!(int(i64::MAX.into()), 8);
+        assert_eq!(int(i64::MIN.into()), 8);
+        assert_eq!(int(candid::Int::from(i64::MAX) + one()), 9);
+        assert_eq!(int(candid::Int::from(i64::MIN) - one()), 9);
+        assert_eq!(int(half.clone() - one()), 4_096);
+        assert_eq!(int(half.clone()), 4_097);
+        assert_eq!(int(candid::Int::from(0) - half.clone()), 4_096);
+        assert_eq!(int(candid::Int::from(0) - half - one()), 4_097);
+    }
+
+    #[test]
+    fn metadata_nesting_to_the_limit_is_kept_and_deeper_is_refused() {
+        let nested = |levels: usize| {
+            let mut value = Value::Text("leaf".into());
+            for _ in 1..levels {
+                value = Value::Array(vec![value]);
+            }
+            Notification {
+                metadata: Some(vec![("deep".into(), value)]),
+                ..note("x", Some("x"), None)
+            }
+        };
+        let mut store = store();
+
+        assert!(store
+            .add(alice(), nested(METADATA_DEPTH_LIMIT), HOUR, ROOMY, 0)
+            .is_some());
+        assert!(store
+            .add(alice(), nested(METADATA_DEPTH_LIMIT + 1), HOUR, ROOMY, 0)
+            .is_none());
     }
 
     #[test]
@@ -1603,14 +2151,13 @@ mod tests {
 
         let deferred = store.take(10);
         assert_eq!(deferred.len(), 1, "a deferral comes back when asked for");
-        assert!(
-            store.park(deferred[0], 2 * HOUR),
-            "the attempt is still there"
-        );
+        store.park(deferred[0], 2 * HOUR);
+        assert_eq!(store.backlog(), 1, "the attempt is still there");
 
         store.promote(30 * HOUR);
         let last = store.take(10);
-        assert!(!store.park(last[0], 25 * HOUR), "and only one of them");
+        store.park(last[0], 25 * HOUR);
+        assert_eq!(store.backlog(), 0, "and only one of them");
     }
 
     #[test]
@@ -1650,16 +2197,60 @@ mod tests {
     }
 
     #[test]
-    fn a_dismissed_notification_is_never_sent() {
+    fn a_dismissed_notification_not_yet_sent_is_deleted() {
         let mut store = store();
-        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
         store.dismiss(alice(), "k");
 
+        assert!(!store.holds(id), "entry and content go");
+        assert!(store.recipient_of(id).is_none(), "and its slot");
+        assert!(store.take(10).is_empty(), "never sent");
         assert_eq!(store.backlog(), 0);
-        let batch = store.take(10);
-        let (live, expired) = store.sendable(batch, 0);
-        assert!(live.is_empty());
-        assert_eq!(expired, 0, "a dismissal is not a delivery failure");
+        assert_eq!(store.stored_content_bytes(), 0);
+        assert_eq!(dropped(&store), 0, "a dismissal is not a delivery failure");
+    }
+
+    #[test]
+    fn a_dismissed_parked_notification_is_deleted() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10).pop().unwrap();
+        store.park(first, 0);
+
+        store.dismiss(alice(), "k");
+
+        assert!(!store.holds(id));
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(store.next_due(), None, "nothing to wake for");
+        assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_notification_dismissed_while_out_with_a_batch_is_deleted_when_not_accepted() {
+        for answer in ["deferred", "refused", "too many"] {
+            let mut store = store();
+            let id = store
+                .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+                .unwrap();
+            let entry = store.take(10).pop().unwrap();
+
+            store.dismiss(alice(), "k");
+            assert!(store.holds(id), "{answer}: kept until the answer");
+            match answer {
+                "deferred" => store.defer(entry, MINUTE),
+                "refused" => store.park(entry, 0),
+                _ => store.requeue(entry, 0),
+            }
+
+            assert!(!store.holds(id), "{answer}: deleted");
+            assert_eq!(store.backlog(), 0, "{answer}");
+            assert_eq!(store.stored_content_bytes(), 0, "{answer}");
+            assert_eq!(dropped(&store), 0, "{answer}");
+        }
     }
 
     #[test]
@@ -1702,51 +2293,150 @@ mod tests {
     fn nothing_is_lost_across_a_reopen() {
         let manager = Box::leak(Box::new(MemoryManager::init(DefaultMemoryImpl::default())));
         let id = {
-            let mut store = Store::new(manager, MEMORY_IDS);
+            let mut store = Store::new(manager, MEMORY_IDS, 0);
             store.add(alice(), note("pending", Some("k"), None), HOUR, ROOMY, 0);
             store.record(HOUR, Event::Queued, 1);
             store.set_batch_limit(17);
             ids::keyed(alice(), "k")
         };
 
-        let reopened = Store::new(manager, MEMORY_IDS);
-        assert!(reopened.content_of(id).is_some(), "content survives");
+        let reopened = Store::new(manager, MEMORY_IDS, 0);
+        assert!(reopened.content_of(id, 0).is_some(), "content survives");
         assert_eq!(reopened.backlog(), 1, "the outbox survives");
+        assert_eq!(
+            reopened.stored_content_bytes(),
+            size_of_content(&reopened.content.get(&id).unwrap()),
+            "and what it holds"
+        );
         assert_eq!(reopened.hours().len(), 1, "metrics survive");
-        assert_eq!(reopened.batch_limit(), 17, "the learned limit survives");
+        assert_eq!(
+            reopened.batch_limit(),
+            BATCH_GUESS,
+            "the limit is learned again"
+        );
+    }
+
+    /// A row as 0.1.x bounded the entry map, so a test can write that map.
+    struct EarlierRow(Vec<u8>);
+
+    impl Storable for EarlierRow {
+        const BOUND: Bound = Bound::Bounded {
+            max_size: 66,
+            is_fixed_size: false,
+        };
+
+        fn to_bytes(&self) -> Cow<'_, [u8]> {
+            Cow::Borrowed(&self.0)
+        }
+
+        fn into_bytes(self) -> Vec<u8> {
+            self.0
+        }
+
+        fn from_bytes(bytes: Cow<[u8]>) -> Self {
+            Self(bytes.into_owned())
+        }
+    }
+
+    /// A value as 0.1.x left content and metrics unbounded.
+    struct EarlierValue(Vec<u8>);
+
+    impl Storable for EarlierValue {
+        const BOUND: Bound = Bound::Unbounded;
+
+        fn to_bytes(&self) -> Cow<'_, [u8]> {
+            Cow::Borrowed(&self.0)
+        }
+
+        fn into_bytes(self) -> Vec<u8> {
+            self.0
+        }
+
+        fn from_bytes(bytes: Cow<[u8]>) -> Self {
+            Self(bytes.into_owned())
+        }
+    }
+
+    #[test]
+    fn maps_a_0_1_release_wrote_are_started_empty_without_being_read() {
+        let manager = Box::leak(Box::new(MemoryManager::init(DefaultMemoryImpl::default())));
+        let id = ids::keyed(alice(), "k");
+        let who = alice().as_slice().to_vec();
+
+        // An entry, its content and the counters, laid out as 0.1.x wrote them.
+        let mut entry = vec![0];
+        entry.extend_from_slice(&id.to_be_bytes());
+        entry.extend_from_slice(&HOUR.to_be_bytes());
+        entry.extend_from_slice(&0_u64.to_be_bytes());
+        entry.extend_from_slice(&[1, 0, who.len() as u8]);
+        entry.extend_from_slice(&who);
+        let mut content = Vec::new();
+        for text in [&b"title"[..], &b"body"[..]] {
+            content.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            content.extend_from_slice(text);
+        }
+        content.extend_from_slice(&u32::MAX.to_be_bytes());
+        let mut counters = vec![1];
+        for counter in [1_u64, 2, 75, 1_000, 1] {
+            counters.extend_from_slice(&counter.to_be_bytes());
+        }
+        counters.push(0);
+
+        BTreeMap::<EntryKey, EarlierRow, Memory>::init(manager.get(MEMORY_IDS.entries))
+            .insert(EntryKey::waiting(1, HOUR, id), EarlierRow(entry));
+        BTreeMap::<NotificationId, EarlierValue, Memory>::init(manager.get(MEMORY_IDS.content))
+            .insert(id, EarlierValue(content));
+        BTreeMap::<u64, EarlierValue, Memory>::init(manager.get(MEMORY_IDS.metrics))
+            .insert(u64::MAX, EarlierValue(counters));
+
+        let mut store = Store::new(manager, MEMORY_IDS, 0);
+
+        assert_eq!(
+            store.state.get().storage_format_version,
+            STORAGE_FORMAT_VERSION
+        );
+        assert_eq!(store.backlog(), 0);
+        assert_eq!(store.stored_content_bytes(), 0);
+        assert!(store.content_of(id, 0).is_none());
+        assert!(store.hours().is_empty());
+        assert!(store
+            .add(alice(), note("new", Some("k"), None), HOUR, ROOMY, 0)
+            .is_some());
+        assert_eq!(store.take(10).len(), 1, "sending works");
+        assert_eq!(
+            Store::new(manager, MEMORY_IDS, 0).backlog(),
+            1,
+            "and the next upgrade reads it back"
+        );
     }
 
     #[test]
     fn a_deferred_entry_takes_the_window_of_the_send_that_finds_it() {
         let mut store = store();
         let id = store
-            .add(alice(), note("one", Some("k"), None), MINUTE, ROOMY, 0)
+            .add(alice(), note("one", Some("k"), None), 2 * MINUTE, ROOMY, 0)
             .unwrap();
         let entry = store.take(1).pop().unwrap();
-        store.defer(entry, 2 * MINUTE);
+        store.defer(entry, MINUTE);
 
         store.add(
             alice(),
             note("two", Some("k"), None),
             5 * MINUTE,
             ROOMY,
-            MINUTE,
+            MINUTE / 2,
         );
 
-        assert_eq!(
-            store.next_due(),
-            Some(MINUTE),
-            "due by the expiry of the window it was deferred in"
-        );
-        store.promote(2 * MINUTE);
+        assert_eq!(store.next_due(), Some(MINUTE), "at the retry time");
+        store.promote(3 * MINUTE);
         let batch = store.take(1);
-        let (live, expired) = store.sendable(batch, 2 * MINUTE);
+        let (live, expired) = store.sendable(batch, 3 * MINUTE);
         assert_eq!(
             expired, 0,
             "the second send is not stuck with the first window"
         );
         assert_eq!(live.len(), 1);
-        assert_eq!(store.content_of(id).unwrap().title, "two");
+        assert_eq!(store.content_of(id, 0).unwrap().title, "two");
     }
 
     #[test]
@@ -1803,14 +2493,48 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_past_its_expiry_reads_as_gone_before_any_sweep() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let entry = store.take(1).pop().unwrap();
+        store.settle(&entry);
+
+        assert!(store.content_of(id, HOUR - 1).is_some());
+        assert!(store.content_of(id, HOUR).is_none(), "no content");
+        assert!(!store.mark_received(id, HOUR), "no receipt");
+        assert!(!store.mark_opened(id, HOUR), "no open");
+        assert!(store.hours().is_empty(), "nothing counted");
+    }
+
+    #[test]
+    fn accepted_content_is_something_to_wake_for_when_it_expires() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let entry = store.take(1).pop().unwrap();
+        store.settle(&entry);
+
+        assert_eq!(store.next_due(), Some(HOUR), "to free its room");
+
+        store.add(alice(), note("y", Some("j"), None), 3 * HOUR, ROOMY, 0);
+        let parked = store.take(1).pop().unwrap();
+        store.defer(parked, 2 * HOUR);
+        assert_eq!(store.next_due(), Some(HOUR), "the sooner of the two");
+    }
+
+    #[test]
     fn a_delivery_counts_once_however_many_channels_show_it() {
         let mut store = store();
         let id = store
             .add(alice(), note("one", Some("k"), None), HOUR, ROOMY, 0)
             .unwrap();
 
-        assert!(store.mark_received(id), "the first channel to report it");
-        assert!(!store.mark_received(id), "the second is the same delivery");
+        assert!(store.mark_received(id, 0), "the first channel to report it");
+        assert!(
+            !store.mark_received(id, 0),
+            "the second is the same delivery"
+        );
     }
 
     #[test]
@@ -1834,7 +2558,7 @@ mod tests {
             .unwrap();
         let entry = store.take(1).pop().unwrap();
         store.settle(&entry);
-        assert!(store.mark_received(id));
+        assert!(store.mark_received(id, 0));
 
         store.sweep(HOUR);
 
@@ -1869,12 +2593,12 @@ mod tests {
         let entry = store.take(1).pop().unwrap();
         store.settle(&entry);
 
-        assert!(store.mark_opened(id), "somebody acted on it");
-        assert!(!store.mark_opened(id), "and cannot act on it twice");
+        assert!(store.mark_opened(id, 0), "somebody acted on it");
+        assert!(!store.mark_opened(id, 0), "and cannot act on it twice");
         assert_eq!(store.hours()[0].counts.opened, 1);
 
         store.sweep(HOUR);
-        assert!(!store.mark_opened(id), "its window has closed");
+        assert!(!store.mark_opened(id, 0), "its window has closed");
         assert_eq!(store.hours()[0].counts.opened, 1);
     }
 
@@ -1907,5 +2631,340 @@ mod tests {
 
         assert!(store.funnels().is_empty());
         assert_eq!(store.hours()[0].counts.accepted, 1, "its hour still counts");
+    }
+
+    #[test]
+    fn a_dismissed_notification_internet_identity_took_stays_readable_as_dismissed() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let batch = store.take(10);
+        store.settle(&batch[0]);
+
+        store.dismiss(alice(), "k");
+
+        assert!(store.holds(id), "a device woken for it still pulls it");
+        assert!(store.content_of(id, 0).unwrap().dismissed);
+        store.sweep(HOUR);
+        assert!(!store.holds(id), "gone once it expires");
+    }
+
+    #[test]
+    fn a_notification_dismissed_while_out_with_a_batch_is_accepted_as_dismissed() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let batch = store.take(10);
+
+        store.dismiss(alice(), "k");
+        store.settle(&batch[0]);
+
+        assert!(store.content_of(id, 0).unwrap().dismissed);
+    }
+
+    #[test]
+    fn a_dismissed_retry_found_past_its_expiry_is_no_drop() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let first = store.take(10)[0];
+        store.park(first, 0);
+        store.promote(HOUR);
+        let retry = store.take(10);
+        store.dismiss(alice(), "k");
+
+        let (live, expired) = store.sendable(retry, HOUR);
+
+        assert!(live.is_empty());
+        assert_eq!(expired, 0);
+        assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_dismissed_notification_internet_identity_took_expiring_is_no_drop() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0);
+        let batch = store.take(10);
+        store.settle(&batch[0]);
+        store.dismiss(alice(), "k");
+
+        store.sweep(HOUR);
+
+        assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_notification_dismissed_during_its_second_attempt_is_no_drop() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0);
+        let first = store.take(10)[0];
+        store.park(first, 0);
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10)[0];
+
+        store.dismiss(alice(), "k");
+        store.park(second, 30 * HOUR - 1);
+
+        assert_eq!(store.backlog(), 0, "not tried again");
+        assert_eq!(dropped(&store), 0);
+    }
+
+    #[test]
+    fn a_receipt_and_a_dismissal_during_the_second_attempt_count_it_out_once() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), 30 * HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10).pop().unwrap();
+        store.park(first, 0);
+        store.promote(30 * HOUR - 1);
+        let second = store.take(10).pop().unwrap();
+        store.add(
+            alice(),
+            note("other", Some("o"), None),
+            30 * HOUR,
+            ROOMY,
+            30 * HOUR - 1,
+        );
+
+        assert!(store.mark_received(id, 0));
+        store.dismiss(alice(), "k");
+        store.park(second, 30 * HOUR - 1);
+
+        assert_eq!(store.backlog(), 1, "only the other one is still to send");
+        assert!(!store.holds(id), "refused and dismissed, so deleted");
+        assert_eq!(dropped(&store), 0);
+        assert_eq!(accepted(&store), 0);
+    }
+
+    #[test]
+    fn a_resend_of_a_waiting_notification_updates_it_in_place() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+
+        store.add(alice(), note("y", Some("k"), None), 2 * HOUR, ROOMY, MINUTE);
+
+        assert_eq!(store.backlog(), 1, "one send, not two");
+        let batch = store.take(10);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].expires_at, 2 * HOUR, "the later window");
+        assert_eq!(batch[0].queued_hour, 0, "the same entry");
+        assert_eq!(store.content_of(id, 0).unwrap().title, "y");
+    }
+
+    #[test]
+    fn a_resend_of_a_parked_notification_keeps_its_retry_state() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let first = store.take(10)[0];
+        store.park(first, 0);
+
+        store.add(alice(), note("y", Some("k"), None), HOUR, ROOMY, MINUTE);
+
+        store.promote(HOUR - 1);
+        let second = store.take(10);
+        assert!(second[0].retried, "the second attempt is still its last");
+        assert_eq!(store.content_of(id, 0).unwrap().title, "y");
+        store.park(second[0], HOUR - 1);
+        assert!(!store.holds(id), "so a second refusal drops it");
+    }
+
+    #[test]
+    fn a_resend_during_a_send_is_a_new_send_the_earlier_answer_does_not_settle() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let earlier = store.take(10);
+        store.mark_received(id, 0);
+
+        store.add(
+            alice(),
+            note("y", Some("k"), None),
+            2 * HOUR,
+            ROOMY,
+            HOUR / 2,
+        );
+        store.settle(&earlier[0]);
+
+        assert_eq!(store.backlog(), 1, "the resend still waits to be sent");
+        let resend = store.take(10);
+        assert_eq!(resend.len(), 1);
+        assert!(!resend[0].received, "with state of its own");
+        assert!(!resend[0].retried);
+        assert_eq!(resend[0].expires_at, 2 * HOUR);
+    }
+
+    #[test]
+    fn a_resend_after_internet_identity_took_it_is_a_new_send() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), 3 * HOUR, ROOMY, 0)
+            .unwrap();
+        let batch = store.take(10);
+        store.settle(&batch[0]);
+        store.mark_received(id, 0);
+
+        // The original has not expired yet, so this replaces a live one.
+        store.add(
+            alice(),
+            note("y", Some("k"), None),
+            4 * HOUR,
+            ROOMY,
+            2 * HOUR,
+        );
+
+        let resend = store.take(10);
+        assert_eq!(resend.len(), 1);
+        assert!(!resend[0].received, "with state of its own");
+        assert_eq!(resend[0].queued_hour, 2, "in the hour it was sent again");
+    }
+
+    #[test]
+    fn sending_again_after_a_dismissal_is_a_live_notification() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let batch = store.take(10);
+        store.settle(&batch[0]);
+        store.dismiss(alice(), "k");
+
+        store.add(alice(), note("y", Some("k"), None), HOUR, ROOMY, 0);
+
+        assert!(!store.content_of(id, 0).unwrap().dismissed);
+    }
+
+    #[test]
+    fn evicting_an_accepted_notification_no_channel_showed_counts_a_drop() {
+        let mut store = store();
+        let capacity = 132;
+        let unseen = store
+            .add(alice(), sized("unseen", 66), HOUR, capacity, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.record_for(&batch, Event::Accepted, 1);
+        store.settle(&batch);
+        store.dismiss(alice(), "unseen");
+        let shown = store
+            .add(alice(), sized("shown", 66), 2 * HOUR, capacity, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+        assert!(store.mark_received(shown, 0));
+
+        store
+            .add(alice(), sized("new", 66), 3 * HOUR, capacity, HOUR / 2)
+            .expect("room is made for it");
+        assert!(!store.holds(unseen), "the soonest to expire goes first");
+        assert_eq!(dropped(&store), 1, "dismissed or not, nothing showed it");
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+
+        store
+            .add(alice(), sized("newer", 66), HOUR, capacity, HOUR / 2)
+            .expect("room is made for it");
+        assert!(!store.holds(shown));
+        assert_eq!(dropped(&store), 1, "a channel showed this one");
+    }
+
+    #[test]
+    fn evicting_a_waiting_notification_counts_a_drop_in_its_own_hour() {
+        let mut store = store();
+        let capacity = 132;
+        store.add(alice(), sized("old", 66), HOUR, capacity, 0);
+        store.add(alice(), sized("older", 66), HOUR, capacity, 0);
+
+        store
+            .add(alice(), sized("new", 66), 3 * HOUR, capacity, 2 * HOUR - 1)
+            .expect("room is made for it");
+
+        let hours = store.hours();
+        assert_eq!(hours.len(), 1, "counted where it came in");
+        assert_eq!(hours[0].start, 0);
+        assert_eq!(hours[0].counts.dropped, 1);
+    }
+
+    #[test]
+    fn planning_room_reads_the_size_from_the_entry() {
+        let mut store = store();
+        let id = store.add(alice(), sized("k", 90), HOUR, ROOMY, 0).unwrap();
+        store.add(alice(), sized("k", 70), HOUR, ROOMY, 0);
+
+        assert_eq!(store.entry_of(id).map(|(_, entry)| entry.size), Some(70));
+        assert_eq!(store.stored_content_bytes(), 70);
+    }
+
+    #[test]
+    fn a_dismissed_resend_of_a_key_internet_identity_has_keeps_its_content_until_it_expires() {
+        for earlier in ["accepted", "in flight"] {
+            let mut store = store();
+            let id = store
+                .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+                .unwrap();
+            let batch = store.take(10).pop().unwrap();
+            if earlier == "accepted" {
+                store.settle(&batch);
+            }
+
+            store.add(alice(), note("y", Some("k"), None), 2 * HOUR, ROOMY, MINUTE);
+            store.dismiss(alice(), "k");
+
+            let content = store.content_of(id, MINUTE);
+            assert_eq!(
+                content.as_ref().map(|content| content.title.as_str()),
+                Some("y"),
+                "{earlier}: a device woken for the first send still pulls it"
+            );
+            assert!(content.unwrap().dismissed, "{earlier}");
+            assert_eq!(store.backlog(), 0, "{earlier}: never sent");
+            assert!(store.take(10).is_empty(), "{earlier}");
+            store.sweep(2 * HOUR);
+            assert!(!store.holds(id), "{earlier}: gone once it expires");
+            assert_eq!(dropped(&store), 0, "{earlier}");
+        }
+    }
+
+    #[test]
+    fn a_dismissed_resend_refused_after_an_earlier_delivery_keeps_its_content() {
+        let mut store = store();
+        let id = store
+            .add(alice(), note("x", Some("k"), None), HOUR, ROOMY, 0)
+            .unwrap();
+        let batch = store.take(10).pop().unwrap();
+        store.settle(&batch);
+        store.add(alice(), note("y", Some("k"), None), 2 * HOUR, ROOMY, MINUTE);
+        let resend = store.take(10).pop().unwrap();
+
+        store.dismiss(alice(), "k");
+        store.park(resend, MINUTE);
+
+        assert!(store.content_of(id, MINUTE).unwrap().dismissed);
+        assert_eq!(store.backlog(), 0);
+    }
+
+    #[test]
+    fn the_next_expiry_is_the_soonest_accepted_one_alone() {
+        let mut store = store();
+        store.add(alice(), note("x", Some("waiting"), None), HOUR, ROOMY, 0);
+        assert_eq!(store.next_expiry(), None, "nothing accepted");
+
+        store.add(alice(), note("x", Some("late"), None), 3 * HOUR, ROOMY, 0);
+        store.add(alice(), note("x", Some("soon"), None), 2 * HOUR, ROOMY, 0);
+        for entry in store.take(10) {
+            if entry.expires_at > HOUR {
+                store.settle(&entry);
+            } else {
+                store.requeue(entry, 0);
+            }
+        }
+
+        assert_eq!(store.next_expiry(), Some(2 * HOUR));
+        assert_eq!(store.next_due(), Some(0), "the waiting one is due now");
     }
 }

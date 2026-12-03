@@ -30,7 +30,23 @@ module {
     /// to read a conversion rate for. A funnel costs a row until it is
     /// forgotten, so a label per notification is an unbounded set of
     /// one-notification funnels.
-    funnel : ?Text
+    funnel : ?Text;
+    /// Data for the app's own service worker, delivered with the content to the
+    /// recipient's devices and never shown by Internet Identity: whatever the
+    /// worker needs to render the notification its own way. An ICRC-3 map from
+    /// text to `Value`; everything in it counts toward the capacity ceiling, each
+    /// value and each map entry 8 bytes on top of what it holds.
+    metadata : ?[(Text, Value)]
+  };
+
+  /// A metadata value, as ICRC-3 defines one.
+  public type Value = {
+    #Blob : Blob;
+    #Text : Text;
+    #Nat : Nat;
+    #Int : Int;
+    #Array : [Value];
+    #Map : [(Text, Value)]
   };
 
   /// What a channel pulls back. The rest of a `Notification` never leaves this
@@ -38,7 +54,13 @@ module {
   public type Content = {
     title : Text;
     body : Text;
-    url : ?Text
+    url : ?Text;
+    /// The `metadata` of the `Notification` the app sent, for its own service
+    /// worker. Never shown by Internet Identity.
+    metadata : ?[(Text, Value)];
+    /// The app dismissed it, so a device woken for it leaves it alone rather
+    /// than showing it.
+    dismissed : Bool
   };
 
   /// What became of a set of notifications, counted once each and attributed

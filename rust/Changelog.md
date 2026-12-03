@@ -2,6 +2,16 @@
 
 ## Next
 
+* Breaking change: `Memories` has a new field, `state`, a fourth memory the
+  library keeps its storage format and counters in. A canister upgrading from
+  0.1.x starts with an empty outbox and empty metrics: notifications still
+  queued are dropped, nothing is migrated, and nothing traps. `misconfigured`
+  and the learned batch limit start over on every upgrade.
+* A notification can carry `metadata`: data for the app's own service worker,
+  delivered with the content to the recipient's devices and never shown by
+  Internet Identity. It is an ICRC-3 map from text to `Value`, so typed values
+  and binary data need no encoding of the app's own, and everything in it counts
+  toward `notification_capacity_mb`.
 * An app's own service worker can now read a notification's content and
   report it received and opened, as the recipient. `@icp-sdk/auth` calls these
   endpoints as the signed-in user, without Internet Identity's caller info,
@@ -27,21 +37,53 @@
   `metrics()` stops reporting a misconfiguration the operator has fixed. A
   batch it defers whole, as it does while it fetches the application's sender
   list, confirms nothing and leaves it reported.
-* At the capacity ceiling, a notification waiting for a later attempt is shed
-  along with those waiting to be sent: the lowest urgency first, and within it
-  the soonest to expire. A backlog parked by a refused configuration no longer
-  keeps an urgent notification out.
-* A notification deferred past its expiry is cleaned up when it expires,
-  rather than at the retry.
-* A notification a channel reports showing during its second attempt is
-  settled as accepted when that attempt fails, so its content stays until it
-  expires for the devices still to pull it, and it is not counted as dropped.
+* Expired content is freed, and counted as dropped where no channel showed it,
+  while the configuration is broken too, instead of waiting for it to be
+  fixed: the outbox still wakes for each accepted notification's expiry, and
+  for nothing else until the configuration works.
+* At the capacity ceiling, a send evicts only what it needs the room of, in
+  one order: notifications waiting to be sent or for a later attempt that no
+  channel has shown, the lowest urgency first and within it the soonest to
+  expire; then, as a last resort, accepted ones and those a channel has shown,
+  the soonest to expire first. A batch out with Internet Identity is never
+  evicted. A send that would not fit even then evicts nothing and is refused,
+  and a replaced notification's old size is counted once. A backlog parked by
+  a refused configuration no longer keeps an urgent notification out, and
+  accepted content no longer refuses every send until it expires.
+* A notification evicted to make room before any channel showed it is counted
+  as dropped in the hour it was sent, whether or not Internet Identity had
+  taken it.
+* `dismiss` deletes a notification Internet Identity does not have yet, waiting
+  to be sent or for a later attempt, content included, unless it has an
+  earlier send under the same key, whose devices may still pull the content.
+  One it has stays, marked dismissed, until it expires. One out with a batch is deleted when
+  Internet Identity does not accept it, and kept marked dismissed when it does.
+* A notification Internet Identity asks to retry at or past its expiry is
+  dropped at once, and counted as dropped, rather than parked for a retry it
+  could not make.
+* A notification a channel reports showing or opening during its second
+  attempt is settled, and counted, as accepted when that attempt fails, so its
+  content stays until it expires for the devices still to pull it, and it is
+  not counted as dropped.
+* A notification past its expiry reads as gone: its content is not served,
+  and a receipt or an open for it is not counted, whether or not a flush has
+  removed it yet. The outbox also wakes when accepted content expires, so an
+  idle canister frees that room.
 * A pull's origin is compared in Internet Identity's spelling of the configured
   origin, which now covers a `.raw` gateway subdomain and one with `_` in it.
 * A receipt or an open a channel reports while its notification is in a batch
   being sent is counted, and kept by the batch's outcome. It was lost, so the
   notification counted as dropped when it expired, as if no channel had shown
   it.
+
+### Upgrading from 0.1
+
+1. Pass a fourth `MemoryId`, one nothing else in the canister uses, as
+   `Memories.state`.
+2. Handle `Misconfigured::NotListedFrontend` in any `match` that names every
+   variant.
+3. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
+   notifications still queued are dropped, and nothing traps.
 
 ## 0.1.2
 

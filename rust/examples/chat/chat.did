@@ -6,7 +6,17 @@ type Bucket = record {
 };
 // What a channel pulls back. The rest of a [`Notification`] never leaves this
 // canister.
-type Content = record { url : opt text; title : text; body : text };
+type Content = record {
+  url : opt text;
+  title : text;
+  // The [`Notification::metadata`] the app sent, for its own service
+  // worker. Never shown by Internet Identity.
+  metadata : opt vec record { text; Value };
+  body : text;
+  // The app dismissed it, so a device woken for it leaves it alone rather
+  // than showing it.
+  dismissed : bool;
+};
 // What became of a set of notifications, counted once each and attributed to
 // where they came in rather than to when each step happened, so the three
 // stages read as one funnel: of `queued`, how many Internet Identity took, of
@@ -56,6 +66,26 @@ type Misconfigured = variant {
   NotAuthorizedSender;
 };
 type MisconfiguredSince = record { why : Misconfigured; since : nat64 };
+// A metadata value, as ICRC-3 defines one.
+type Value = variant {
+  Int : int;
+  Map : Vec;
+  Nat : nat;
+  Blob : blob;
+  Text : text;
+  Array : vec Value;
+};
+type Vec = vec record {
+  text;
+  variant {
+    Int : int;
+    Map : Vec;
+    Nat : nat;
+    Blob : blob;
+    Text : text;
+    Array : vec Value;
+  };
+};
 service : () -> {
   _internet_identity_notification_content : (nat64) -> (opt Content) query;
   _internet_identity_notification_opened : (nat64) -> ();
@@ -64,6 +94,11 @@ service : () -> {
   // A month of hourly buckets in one reply — some 30KB, so a dashboard takes the
   // lot and slices it client-side.
   delivery_metrics : () -> (Metrics) query;
+  // The page calls this every 5 seconds while the conversation is open, the
+  // page is visible and focused, and there was real input in the last 60
+  // seconds, so the canister knows who is looking at which conversation. Focus
+  // alone would let a page nobody sits at silence every other device.
+  looking_at : (text) -> ();
   // Read state is a marker: it moves forward as they read and back when they
   // mark something unread again. The notification is stale only once nothing in
   // the conversation is unread.

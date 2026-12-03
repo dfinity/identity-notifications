@@ -18,7 +18,14 @@ type Memory = VirtualMemory<DefaultMemoryImpl>;
 /// This app's own memories. The library's are named where it is handed them,
 /// below.
 const CHATS_MEMORY: MemoryId = MemoryId::new(0);
-const READ_MEMORY: MemoryId = MemoryId::new(4);
+const READ_MEMORY: MemoryId = MemoryId::new(1);
+const LOOKED_AT_MEMORY: MemoryId = MemoryId::new(2);
+
+/// Someone whose page reported this conversation this recently is looking at
+/// it, so a new message there needs no notification; other conversations still
+/// notify them. It covers the 5 second report interval, the time an update call
+/// takes to land, and one late or missed report.
+const LOOKING_WINDOW_NANOS: u64 = 10_000_000_000;
 
 // The two endpoints Internet Identity calls. Nothing else to wire up.
 notifications::endpoints!();
@@ -62,6 +69,10 @@ thread_local! {
 
     static READ: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
         StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(READ_MEMORY))),
+    );
+
+    static LOOKED_AT: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORIES.with_borrow(|manager| manager.get(LOOKED_AT_MEMORY))),
     );
 }
 
@@ -118,7 +129,8 @@ fn send_to_group(id: String, text: String) {
     post(&id, msg_caller(), text);
 }
 
-/// Everyone in the conversation except the sender hears about it.
+/// Everyone in the conversation except the sender hears about it, unless they
+/// are reading it right now.
 fn post(id: &str, from: Principal, text: String) {
     let members = CHATS.with_borrow_mut(|chats| {
         let Some(mut conversation) = chats.get(&id.to_string()) else {
@@ -134,7 +146,17 @@ fn post(id: &str, from: Principal, text: String) {
         members
     });
 
-    for member in members.into_iter().filter(|member| *member != from) {
+    let now = time();
+    let is_looking = |member: &Principal| {
+        LOOKED_AT
+            .with_borrow(|looked_at| looked_at.get(&format!("{member}|{id}")))
+            .is_some_and(|at| now.saturating_sub(at) < LOOKING_WINDOW_NANOS)
+    };
+
+    for member in members
+        .into_iter()
+        .filter(|member| *member != from && !is_looking(member))
+    {
         notifications::send(
             member,
             Notification {
@@ -167,6 +189,16 @@ fn mark_read(id: String, up_to: u64) {
     if newest.is_some_and(|newest| up_to >= newest) {
         notifications::dismiss(caller, &id);
     }
+}
+
+/// The page calls this every 5 seconds while the conversation is open, the
+/// page is visible and focused, and there was real input in the last 60
+/// seconds, so the canister knows who is looking at which conversation. Focus
+/// alone would let a page nobody sits at silence every other device.
+#[update]
+fn looking_at(id: String) {
+    let caller = msg_caller();
+    LOOKED_AT.with_borrow_mut(|looked_at| looked_at.insert(format!("{caller}|{id}"), time()));
 }
 
 #[query]
@@ -207,16 +239,17 @@ fn post_upgrade() {
     open_notifications();
 }
 
-/// Which memory each part of the library gets. Ids 1 to 3 are its; this app
-/// keeps out of them.
+/// Which memory each part of the library gets: ids 10 to 13, clear of this
+/// app's own.
 fn open_notifications() {
     MEMORIES.with_borrow(|manager| {
         notifications::init(
             manager,
             Memories {
-                entries: MemoryId::new(1),
-                content: MemoryId::new(2),
-                metrics: MemoryId::new(3),
+                entries: MemoryId::new(10),
+                content: MemoryId::new(11),
+                metrics: MemoryId::new(12),
+                state: MemoryId::new(13),
             },
         )
     });

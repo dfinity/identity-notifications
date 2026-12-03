@@ -51,16 +51,12 @@ use std::cell::RefCell;
 use std::time::Duration;
 pub use types::{
     Bucket, Content, Metrics, Misconfigured, MisconfiguredSince, Notification, NotificationId,
-    SenderInfo, Urgency,
+    SenderInfo, Urgency, Value,
 };
 
 /// How long sends accumulate before one call carries them. Urgency decides
 /// lane order, not call timing, so everything waits for it.
 const COALESCE: Duration = Duration::from_secs(2);
-
-/// What Internet Identity accepts in one call, until `TooManyNotifications`
-/// says otherwise.
-const BATCH_GUESS: usize = 1_000;
 
 /// Internet Identity's own default, mirrored so the outbox orders and expires
 /// notifications by the window they actually have.
@@ -80,7 +76,9 @@ thread_local! {
 /// Hands the library the stable memories it keeps everything in.
 ///
 /// Call it from `#[init]` **and** `#[post_upgrade]`. Nothing is serialised or
-/// restored on upgrade: the maps are already where they were.
+/// restored on upgrade: the maps are already where they were. Where `state`
+/// holds no storage format, as on a fresh install or the first upgrade from
+/// 0.1.x, the other three memories are started empty without being read.
 ///
 /// ```ignore
 /// use ic_cdk::{init, post_upgrade};
@@ -101,18 +99,14 @@ thread_local! {
 ///                 entries: MemoryId::new(10),
 ///                 content: MemoryId::new(11),
 ///                 metrics: MemoryId::new(12),
+///                 state: MemoryId::new(13),
 ///             },
 ///         )
 ///     });
 /// }
 /// ```
 pub fn init(manager: &MemoryManager<DefaultMemoryImpl>, memories: Memories) {
-    let mut store = Store::new(manager, memories);
-    if store.batch_limit() <= 1 {
-        store.set_batch_limit(BATCH_GUESS);
-    }
-
-    STORE.set(Some(store));
+    STORE.set(Some(Store::new(manager, memories, time())));
 
     // A timer does not survive an upgrade, so an outbox that did needs one.
     // A fresh install has nothing queued, which arming answers with no timer.
@@ -193,7 +187,7 @@ pub fn notification_opened(id: NotificationId) {
     if !is_reader_of(id) {
         return;
     }
-    with_store(|store| store.mark_opened(id));
+    with_store(|store| store.mark_opened(id, time()));
 }
 
 /// Drops a funnel's row. What it counted goes with it, and notifications still
@@ -202,7 +196,11 @@ pub fn forget_funnel(name: &str) {
     with_store(|store| store.forget_funnel(name));
 }
 
-/// This notification no longer needs anyone's attention.
+/// This notification no longer needs anyone's attention. One Internet
+/// Identity does not have yet is deleted, unless Internet Identity has an
+/// earlier send under its key. One it has stays readable, marked
+/// [`Content::dismissed`], until it expires, so a device woken for it leaves it
+/// alone instead of showing a stand-in.
 pub fn dismiss(recipient: Principal, key: &str) {
     with_store(|store| store.dismiss(recipient, key));
 }
@@ -230,7 +228,7 @@ pub fn notification_content(id: NotificationId) -> Option<Content> {
     if !is_reader_of(id) {
         return None;
     }
-    with_store(|store| store.content_of(id)).flatten()
+    with_store(|store| store.content_of(id, time())).flatten()
 }
 
 /// Records that a channel showed the notification.
@@ -238,7 +236,7 @@ pub fn notification_received(id: NotificationId) {
     if !is_reader_of(id) {
         return;
     }
-    with_store(|store| store.holds(id) && store.mark_received(id));
+    with_store(|store| store.holds(id) && store.mark_received(id, time()));
 }
 
 /// The endpoints a channel calls, Internet Identity or the recipient's own
@@ -315,13 +313,25 @@ fn sender_info() -> Option<SenderInfo> {
 
 /// Sets the wake-up for when the outbox next has something to do: the coalesce
 /// window where anything is waiting, the due time where an entry is parked for
-/// later, and no timer at all for an empty outbox. A call in flight carries its
+/// later or accepted content expires, and no timer at all for an empty outbox. A call in flight carries its
 /// own wake-up, and one already set for later gives way to a nearer one.
 fn arm() {
+    arm_at(with_store(|store| store.next_due()).flatten());
+}
+
+/// Sets the wake-up for when accepted content next expires, and for nothing
+/// waiting: what a flush does while the configuration is broken, since a wake-up
+/// for a waiting entry would come back at once to the same answer. That expiry
+/// is always ahead, because the flush has just swept everything up to now.
+fn arm_for_expiry() {
+    arm_at(with_store(|store| store.next_expiry()).flatten());
+}
+
+fn arm_at(due: Option<u64>) {
     if FLUSHING.with_borrow(|flushing| *flushing) {
         return;
     }
-    let Some(due) = with_store(|store| store.next_due()).flatten() else {
+    let Some(due) = due else {
         return;
     };
 
@@ -345,27 +355,31 @@ async fn flush_once() {
     use Outcome::*;
 
     ARMED.set(None);
+    if FLUSHING.with_borrow(|flushing| *flushing) {
+        return;
+    }
+
+    // Expired content goes, and is counted, whatever the configuration. A
+    // flush that stops at a misconfiguration wakes only for the next expiry.
+    let now = time();
+    with_store(|store| store.sweep(now));
 
     let config = match configured() {
         Ok(config) => config,
         Err(why) => {
-            note(why, time());
+            note(why, now);
+            arm_for_expiry();
             return;
         }
     };
 
     let Some(sender) = sender(&config) else {
-        note(Misconfigured::Sender, time());
+        note(Misconfigured::Sender, now);
+        arm_for_expiry();
         return;
     };
 
-    if with_store(|store| store.is_seeded()) == Some(false) {
-        seed_ids().await;
-    }
-
-    let now = time();
     let batch = with_store(|store| {
-        store.sweep(now);
         store.promote(now);
         let batch = store.take(store.batch_limit());
         let (live, _expired) = store.sendable(batch, now);
@@ -412,15 +426,6 @@ async fn send_batch(sender: Principal, config: &Config, batch: &[Entry]) -> Outc
     match response.map(|reply| reply.candid::<ii::SendNotificationResult>()) {
         Ok(Ok(result)) => flush::outcome_of(result),
         Ok(Err(_)) | Err(_) => Outcome::Unreachable,
-    }
-}
-
-/// A random offset for counter ids, taken once.
-async fn seed_ids() {
-    let reply = Call::unbounded_wait(Principal::management_canister(), "raw_rand").await;
-
-    if let Ok(Ok(bytes)) = reply.map(|reply| reply.candid::<Vec<u8>>()) {
-        with_store(|store| store.seed(&bytes));
     }
 }
 

@@ -7,7 +7,8 @@ import Text "mo:core/Text";
 import Iter "mo:core/Iter";
 import Sha256 "mo:sha2/Sha256";
 
-/// Notification ids, which Internet Identity scopes to `(origin, recipient)`.
+/// Notification ids, which Internet Identity scopes to the recipient and the
+/// sending canister.
 ///
 /// A keyed id is derived, not remembered: the same `(recipient, key)` always
 /// yields the same id, so an update supersedes its predecessor even after an
@@ -31,15 +32,9 @@ module {
     KEYED | (leading64(digest) & (KEYED - 1))
   };
 
-  /// Counter ids start from a random offset, so two canisters sending for one
-  /// origin do not both hand out the same low numbers.
-  public func keyless(seed : Nat64, counter : Nat64) : Nat64 {
-    (seed +% counter) & (KEYED - 1)
-  };
-
-  /// The first eight bytes of anything random, as an offset.
-  public func seedFrom(randomness : Blob) : Nat64 {
-    leading64(randomness) & (KEYED - 1)
+  /// `next` as an id of the keyless space, which wraps within it.
+  public func keyless(next : Nat64) : Nat64 {
+    next & (KEYED - 1)
   };
 
   func leading64(digest : Blob) : Nat64 {

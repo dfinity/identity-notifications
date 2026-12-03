@@ -48,6 +48,7 @@ fn open_notifications() {
                 entries: MemoryId::new(10),
                 content: MemoryId::new(11),
                 metrics: MemoryId::new(12),
+                state: MemoryId::new(13),
             },
         )
     });
@@ -73,6 +74,13 @@ fn send_message(to: Principal, text: String) {
 
 The `url` opens the conversation and the `key` names it, so the next message
 from `from` replaces that notification instead of stacking another beside it.
+
+`metadata` is data for the app's own service worker, delivered with the
+notification's content and never shown by Internet Identity: whatever the
+worker needs to render the notification its own way, such as an identifier to
+look up an image by. It is an ICRC-3 map from text to [`Value`] (blob, text, nat,
+int, array or map). Everything in it counts toward the capacity ceiling, each
+value and each map entry 8 bytes on top of what it holds.
 
 Two more calls complete the surface:
 
@@ -101,26 +109,40 @@ canisters:
 | `notification_derivation_origin` | Optional. The derivation origin `notification_origin` signs in with, where it is not its own. | The frontend's sign-in code picks it, as the `derivationOrigin` it passes to Internet Identity, so the canister cannot work it out and has to be told. Unset while the frontend signs in with one: Internet Identity reads the sender list and looks for the recipients at the frontend's origin instead. Where that list names this canister, the recipients have no account there: each is answered no such recipient, tried once more and dropped. |
 | `notification_capacity_mb` | Optional. The most the outbox holds, in megabytes; 1024 by default. | The outbox is in this canister's own stable memory, in the memories given to `init`, and holds each notification until Internet Identity takes it and its content until it expires. When a new one does not fit, others are shed to make room, waiting or set aside for another attempt alike: the least urgent first, and within that the soonest to expire. One that still does not fit is dropped. |
 
-Leave `notification_derivation_origin` unset when the frontend signs in as
-itself. Set it when the frontend signs in with a `derivationOrigin`, such as one
-frontend of a suite that shares the accounts of another origin: its users are
-that application's users, so Internet Identity delivers to them there, and pulls
-the content as them there. The application must list the frontend in its
-`/.well-known/ii-alternative-origins`, and its sender list must name this
-canister. Where it does not list the frontend, `metrics()` reports
-`NotListedFrontend` under `misconfigured`, and the notifications wait in the
-outbox until it does or they expire.
+Set `notification_derivation_origin` only when the frontend signs in with a
+`derivationOrigin`. Notifications then go to the users of that origin, which
+must list this frontend in `/.well-known/ii-alternative-origins` and this
+canister in its sender list. Until it does, `metrics()` reports
+`NotListedFrontend` and the notifications wait in the outbox.
 
-Set both once. Changing either changes every user's principal, and
-notifications still queued then are dropped.
+Internet Identity derives each user's principal from the origin the frontend
+signs in with: its `derivationOrigin`, or its own origin where it passes none.
+`notification_derivation_origin`, or `notification_origin` where no derivation
+origin is set, names that origin, so it must match the frontend's sign-in code,
+and the sign-in origin is not one to change. Moving sign-in to another
+derivation origin gives every user a new principal, and what is queued for the
+old ones is dropped. Switching between frontends of one derivation origin keeps
+every principal, and what is queued goes out under the new frontend. The
+Internet Identity specification describes this under [alternative frontend
+origins](https://docs.internetcomputer.org/references/ii-spec#alternative-frontend-origins).
+
+### Not notifying someone who is already looking
+
+Decide in your canister before calling `send`. While a page is visible,
+focused and in use (input in the last minute), it tells your canister every 5
+seconds what it shows. Skip `send` about that to a recipient whose last report
+is under 10 seconds old. The report only records the time; `dismiss` belongs
+in the call that records what the person has read.
 
 ## Upgrades
 
 Nothing to do beyond calling `init` again. The outbox, the content a channel
-may still pull, the hourly metrics and the learned batch limit live in the
-stable memories you hand over, so an upgrade neither serialises nor restores
-any of it — and `init` arms a flush again if anything was still waiting, since
-timers do not survive an upgrade either.
+may still pull and the hourly metrics live in the stable memories you hand
+over, so an upgrade neither serialises nor restores any of it, and `init` arms
+a flush again if anything was still waiting, since timers do not survive an
+upgrade either. The four memories are the library's alone: give it ids nothing
+else in the canister uses. Upgrading from 0.1.x starts the outbox and the
+metrics empty; see "Upgrading from 0.1" in the Changelog.
 
 ## Development
 

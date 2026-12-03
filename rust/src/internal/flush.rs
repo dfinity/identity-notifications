@@ -69,20 +69,14 @@ pub fn apply(store: &mut Store, batch: Vec<Entry>, outcome: Outcome, now: u64) {
                     }
                     // No such recipient, or no channel: the user fixes both,
                     // and has until the notification expires to do it.
-                    Some(_) => {
-                        if !store.park(entry, now) {
-                            store.record_for(&entry, Event::Dropped, 1);
-                        }
-                    }
+                    Some(_) => store.park(entry, now),
                 }
             }
         }
 
         Unreachable => {
             for entry in batch {
-                if !store.park(entry, now) {
-                    store.record_for(&entry, Event::Dropped, 1);
-                }
+                store.park(entry, now);
             }
         }
 

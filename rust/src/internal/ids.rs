@@ -1,4 +1,5 @@
-//! Notification ids, which Internet Identity scopes to `(origin, recipient)`.
+//! Notification ids, which Internet Identity scopes to the recipient and the
+//! sending canister.
 //!
 //! A keyed id is derived, not remembered: the same `(recipient, key)` always
 //! yields the same id, so an update supersedes its predecessor even after an
@@ -7,7 +8,7 @@
 use candid::Principal;
 use sha2::{Digest, Sha256};
 
-/// Separates derived ids from counter ids, so the two spaces cannot collide.
+/// Separates derived ids from unkeyed ids, so the two spaces cannot collide.
 const KEYED: u64 = 1 << 63;
 
 pub fn keyed(recipient: Principal, key: &str) -> u64 {
@@ -24,18 +25,9 @@ pub fn keyed(recipient: Principal, key: &str) -> u64 {
     KEYED | (leading & (KEYED - 1))
 }
 
-/// Counter ids start from a random offset, so two canisters sending for one
-/// origin do not both hand out the same low numbers.
-pub fn keyless(seed: u64, counter: u64) -> u64 {
-    seed.wrapping_add(counter) & (KEYED - 1)
-}
-
-/// The first eight bytes of anything random, as an offset.
-pub fn seed_from(randomness: &[u8]) -> u64 {
-    let mut bytes = [0u8; 8];
-    let take = randomness.len().min(8);
-    bytes[..take].copy_from_slice(&randomness[..take]);
-    u64::from_be_bytes(bytes) & (KEYED - 1)
+/// `next` as an id of the keyless space, which wraps within it.
+pub fn keyless(next: u64) -> u64 {
+    next & (KEYED - 1)
 }
 
 #[cfg(test)]
@@ -67,22 +59,14 @@ mod tests {
     }
 
     #[test]
-    fn derived_and_counter_ids_never_collide() {
+    fn derived_and_unkeyed_ids_never_collide() {
         assert_eq!(keyed(alice(), "chat-7") & KEYED, KEYED);
-        assert_eq!(keyless(0, 0) & KEYED, 0);
-        assert_eq!(keyless(0, u64::MAX) & KEYED, 0);
-        assert_eq!(keyless(u64::MAX, u64::MAX) & KEYED, 0);
-    }
-
-    #[test]
-    fn a_seed_offsets_the_counter_space() {
-        let seed = seed_from(&[0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88]);
-        assert_ne!(keyless(seed, 1), keyless(0, 1));
-        assert_eq!(keyless(seed, 1) & KEYED, 0);
-    }
-
-    #[test]
-    fn short_randomness_still_seeds() {
-        assert_ne!(seed_from(&[1, 2, 3]), 0);
+        assert_eq!(keyless(0) & KEYED, 0);
+        assert_eq!(keyless(u64::MAX) & KEYED, 0);
+        assert_eq!(
+            keyless(u64::MAX.wrapping_add(1)),
+            0,
+            "wraps within its space"
+        );
     }
 }

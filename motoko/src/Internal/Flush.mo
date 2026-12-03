@@ -72,14 +72,12 @@ module {
             };
             case (?#Deferred { retry_after }) {
               count(pipeline, entry, #deferred);
-              outbox.defer(entry, retry_after.toNat())
+              countSome(pipeline, entry, outbox.defer(entry, retry_after.toNat()))
             };
             case (?_) {
               // No such recipient, or no channel: the user fixes both, and has
               // until the notification expires to do it.
-              if (not outbox.park(entry, now)) {
-                count(pipeline, entry, #dropped)
-              }
+              countSome(pipeline, entry, outbox.park(entry, now))
             }
           }
         }
@@ -87,9 +85,7 @@ module {
 
       case (#unreachable) {
         for (entry in batch.values()) {
-          if (not outbox.park(entry, now)) {
-            count(pipeline, entry, #dropped)
-          }
+          countSome(pipeline, entry, outbox.park(entry, now))
         }
       };
 
@@ -103,7 +99,7 @@ module {
       // configuration changes: later, without spending the second attempt.
       case (#notAuthorized or #frontendNotListed) {
         for (entry in batch.values()) {
-          outbox.defer(entry, now + MISCONFIGURED_RETRY)
+          countSome(pipeline, entry, outbox.defer(entry, now + MISCONFIGURED_RETRY))
         }
       }
     }
@@ -140,6 +136,13 @@ module {
     case 1 #Normal;
     case 2 #Low;
     case _ #VeryLow
+  };
+
+  func countSome(pipeline : Metrics.State, entry : Outbox.Entry, event : ?Metrics.Event) {
+    switch event {
+      case (?step) count(pipeline, entry, step);
+      case null {}
+    }
   };
 
   /// A step counts in the hour its notification came in, and in the funnel its
