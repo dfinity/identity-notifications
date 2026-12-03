@@ -15,7 +15,7 @@ actor {
   // value here. An app with a chain declares it type-only and initialises it
   // there with `NotificationState.initState()`.
   let notificationState = NotificationState.initState();
-  include Notifications<system>(notificationState);
+  include Notifications<system>(notificationState, null);
 
   type Message = { from : Principal; text : Text; at : Time.Time };
 
@@ -85,11 +85,12 @@ actor {
           member,
           {
             title = title(conversation, from);
-            body = text;
-            url = ?("https://chat.example.com/c/" # conversation.id);
+            body = ?text;
+            url = ?("/c/" # conversation.id);
             key = ?conversation.id;
             urgency = null;
-            expiresAt = null;
+            expiresIn = null;
+            delay = null;
             funnel = null;
             metadata = null
           }
@@ -154,8 +155,14 @@ actor {
     }
   };
 
-  public query func deliveryMetrics() : async Types.Metrics {
-    notifications.metrics()
+  /// What the delivery dashboard reads: the hours and the funnels. The
+  /// library's recent errors stay out, since they hold what users wrote.
+  public query func deliveryMetrics() : async {
+    hours : [Types.Bucket];
+    funnels : [Types.Funnel]
+  } {
+    let { hours; funnels } = notifications.metrics();
+    { hours; funnels }
   };
 
   func title(conversation : Conversation, from : Principal) : Text {

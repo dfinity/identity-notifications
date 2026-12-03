@@ -1,5 +1,5 @@
 //! CBOR encodings for the stored fields whose types minicbor does not know:
-//! a principal as its bytes, and a candid `nat` or `int` as the bytes of its
+//! a principal as its bytes, an optional one as its bytes or null, and a candid `nat` or `int` as the bytes of its
 //! LEB128 or signed LEB128 encoding, so a number of any size round-trips.
 
 /// A principal, as the bytes it is made of.
@@ -24,6 +24,40 @@ pub mod principal {
     ) -> Result<Principal, DecodeError> {
         Principal::try_from_slice(decoder.bytes()?)
             .map_err(|_| DecodeError::message("not a principal"))
+    }
+}
+
+/// An optional principal, as the bytes it is made of or null.
+pub mod principal_option {
+    use candid::Principal;
+    use minicbor::{
+        data::Type, decode::Error as DecodeError, encode::Error as EncodeError, encode::Write,
+        Decoder, Encoder,
+    };
+
+    pub fn encode<Context, Writer: Write>(
+        principal: &Option<Principal>,
+        encoder: &mut Encoder<Writer>,
+        context: &mut Context,
+    ) -> Result<(), EncodeError<Writer::Error>> {
+        match principal {
+            Some(principal) => super::principal::encode(principal, encoder, context),
+            None => {
+                encoder.null()?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn decode<Context>(
+        decoder: &mut Decoder<'_>,
+        context: &mut Context,
+    ) -> Result<Option<Principal>, DecodeError> {
+        if decoder.datatype()? == Type::Null {
+            decoder.null()?;
+            return Ok(None);
+        }
+        super::principal::decode(decoder, context).map(Some)
     }
 }
 

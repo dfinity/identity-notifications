@@ -8,6 +8,7 @@ import Time "mo:core/Time";
 import II "II";
 import Metrics "Metrics";
 import Outbox "Outbox";
+import Types "../Types";
 
 /// What a flush decides, with no `await` in sight: the async shell builds a
 /// batch, makes the call, and hands the answer back here.
@@ -28,9 +29,14 @@ module {
     #tooMany : Nat;
     /// Sent, with whatever Internet Identity would not take.
     #answered : [II.NotAccepted];
-    /// The call itself failed.
-    #unreachable
+    /// The call itself failed, with the reject code and message.
+    #callFailed : Text;
+    /// Internet Identity answered with an internal error, and its message.
+    #internalError : Text
   };
+
+  /// Records an error, for `apply` to report what it sees.
+  public type OnError = (Types.ErrorKind, Metrics.Occurrence) -> ();
 
   public func arg(
     origin : Text,
@@ -49,13 +55,17 @@ module {
     )
   };
 
-  /// Applies an outcome to the batch that produced it.
+  /// Applies an outcome to the batch that produced it. `isOut` says whether a
+  /// recipient of the batch is still one a refusal pauses: the app resumed
+  /// none of them since it went out.
   public func apply(
     outbox : Outbox.State,
     pipeline : Metrics.State,
     batch : [Outbox.Entry],
     outcome : Outcome,
-    now : Time.Time
+    now : Time.Time,
+    onError : OnError,
+    isOut : Principal -> Bool
   ) {
     switch outcome {
       case (#answered(notAccepted)) {
@@ -68,28 +78,45 @@ module {
           switch (refused.get(Nat64.compare, entry.id)) {
             case null {
               count(pipeline, entry, #accepted);
+              outbox.resume(entry.recipient);
               outbox.settle(entry)
             };
             case (?#Deferred { retry_after }) {
               count(pipeline, entry, #deferred);
-              countSome(pipeline, entry, outbox.defer(entry, retry_after.toNat()))
+              let given = outbox.defer(entry, retry_after.toNat());
+              if (given == ?#dropped) onError(#expiredUnsent, Metrics.forRecipient(entry.recipient, "a retry was asked for at or past its expiry"));
+              countSome(pipeline, entry, given)
             };
-            case (?_) {
-              // No such recipient, or no channel: the user fixes both, and has
-              // until the notification expires to do it.
-              countSome(pipeline, entry, outbox.park(entry, now))
+            // No such recipient, or no channel: the recipient is paused and
+            // the notification dropped. A send after the pause tests them
+            // again.
+            case (?#NoSuchRecipient) {
+              onError(#noSuchRecipient, Metrics.forRecipient(entry.recipient, "refused: no such recipient"));
+              countSome(pipeline, entry, outbox.refuse(entry, now, isOut(entry.recipient)))
+            };
+            case (?#NoChannel) {
+              onError(#noChannel, Metrics.forRecipient(entry.recipient, "refused: no channel"));
+              countSome(pipeline, entry, outbox.refuse(entry, now, isOut(entry.recipient)))
             }
           }
         }
       };
 
-      case (#unreachable) {
+      // A call that failed as a whole: counted once, and every notification in
+      // it gets its later attempt, or is given up on where it has had it.
+      case (#callFailed(detail) or #internalError(detail)) {
+        let kind : Types.ErrorKind = switch outcome {
+          case (#internalError(_)) #internalCanisterError;
+          case _ #callFailed
+        };
+        onError(kind, Metrics.about(detail));
         for (entry in batch.values()) {
           countSome(pipeline, entry, outbox.park(entry, now))
         }
       };
 
-      case (#tooMany(_)) {
+      case (#tooMany(limit)) {
+        onError(#batchTooLarge, Metrics.about(batch.size().toText() # " sent, Internet Identity takes " # limit.toText()));
         for (entry in batch.values()) {
           outbox.requeue(entry, now)
         }
@@ -99,7 +126,9 @@ module {
       // configuration changes: later, without spending the second attempt.
       case (#notAuthorized or #frontendNotListed) {
         for (entry in batch.values()) {
-          countSome(pipeline, entry, outbox.defer(entry, now + MISCONFIGURED_RETRY))
+          let given = outbox.defer(entry, now + MISCONFIGURED_RETRY);
+          if (given == ?#dropped) onError(#expiredUnsent, Metrics.forRecipient(entry.recipient, "a retry was asked for at or past its expiry"));
+          countSome(pipeline, entry, given)
         }
       }
     }
@@ -128,7 +157,7 @@ module {
     case (#Err(#TooManyNotifications { limit })) #tooMany(limit.toNat());
     case (#Err(#NoSuchSender)) #notAuthorized;
     case (#Err(#NoSuchFrontend)) #frontendNotListed;
-    case (#Err(#InternalCanisterError(_))) #unreachable
+    case (#Err(#InternalCanisterError(message))) #internalError(message)
   };
 
   func urgencyOf(lane : Nat) : { #VeryLow; #Low; #Normal; #High } = switch lane {

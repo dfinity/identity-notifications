@@ -1,5 +1,9 @@
 // One hour of the delivery pipeline.
 type Bucket = record {
+  // How often each kind of error happened in this hour, the hour it
+  // happened rather than the one its notification was sent in. Only the
+  // kinds seen that hour.
+  errors : vec record { ErrorKind; nat64 };
   // The instant the hour begins, nanoseconds since the epoch.
   start : nat64;
   counts : Counts;
@@ -7,12 +11,16 @@ type Bucket = record {
 // What a channel pulls back. The rest of a [`Notification`] never leaves this
 // canister.
 type Content = record {
+  // Absolute: a path the app sent has `notification_origin` in front of it,
+  // as it is configured when the content is pulled.
   url : opt text;
   title : text;
   // The [`Notification::metadata`] the app sent, for its own service
   // worker. Never shown by Internet Identity.
   metadata : opt vec record { text; Value };
-  body : text;
+  // `None` where the app sent none, so a worker passes no body rather than
+  // an empty one.
+  body : opt text;
   // The app dismissed it, so a device woken for it leaves it alone rather
   // than showing it.
   dismissed : bool;
@@ -22,8 +30,8 @@ type Content = record {
 // stages read as one funnel: of `queued`, how many Internet Identity took, of
 // those how many a channel showed, and of those how many were acted on.
 // 
-// `deferred` is not a stage — Internet Identity asking to be tried later
-// delays a notification rather than losing it — and a notification still on
+// `deferred` is not a stage (Internet Identity asking to be tried later
+// delays a notification rather than losing it), and a notification still on
 // its way is in none of the later counts yet, so gaps in a window that has not
 // settled are not yet losses.
 type Counts = record {
@@ -39,13 +47,95 @@ type Counts = record {
   // refused.
   queued : nat64;
   received : nat64;
+  // Sends not queued because Internet Identity refused their recipient
+  // recently: counted here and nowhere else, `queued` included.
+  paused : nat64;
   // How often Internet Identity asked for one to come back later.
   deferred : nat64;
+};
+// Something that stopped or changed a notification: input [`crate::send`]
+// fixed or could not use, a refusal or failure from Internet Identity, a
+// configuration that keeps notifications in the outbox, or a notification
+// lost without any channel showing it. Internet Identity asking for a later
+// retry is no error; it is [`Counts::deferred`].
+type ErrorKind = variant {
+  // The call to Internet Identity failed; the detail has the reject code
+  // and message. The batch is tried again.
+  CallFailed;
+  // The url was longer than 2048 characters, and was dropped.
+  UrlTooLong;
+  // Evicted to make room for a newer notification before any channel
+  // showed it.
+  Evicted;
+  // The notification did not fit the capacity even after eviction, and was
+  // dropped.
+  OverCapacity;
+  // The body was longer than 1024 characters, and was cut.
+  BodyTooLong;
+  // `notification_origin` is unset or empty.
+  OriginUnset;
+  // The title held line breaks, tabs, other control characters or bidi
+  // overrides.
+  TitleCharacters;
+  // Internet Identity took it, and its window closed without any channel
+  // showing it.
+  ExpiredUnseen;
+  // Its window closed before Internet Identity took it.
+  ExpiredUnsent;
+  // The title was longer than 128 characters, and was cut.
+  TitleTooLong;
+  // Internet Identity answered with an internal error; the detail has its
+  // message. The batch is tried again.
+  InternalCanisterError;
+  // The body held control characters other than line breaks, or bidi
+  // overrides.
+  BodyCharacters;
+  // Internet Identity knows no such recipient for this application. The
+  // notification is dropped, and the recipient paused.
+  NoSuchRecipient;
+  // The title was empty after trimming, and went out blank.
+  TitleEmpty;
+  // The funnel was empty, longer than 64 characters, or held control
+  // characters or bidi overrides.
+  FunnelInvalid;
+  // `delay` was more than an hour, and was cut to an hour.
+  DelayTooLong;
+  // The batch was larger than Internet Identity takes; the detail has its
+  // limit. Sent again in smaller batches.
+  BatchTooLarge;
+  // The application at `notification_derivation_origin` does not list
+  // `notification_origin` among its alternative origins.
+  NotListedFrontend;
+  // The recipient has no channel to deliver to. The notification is
+  // dropped, and the recipient paused.
+  NoChannel;
+  // `expires_in` was more than a day, and was cut to a day.
+  ExpiryTooFar;
+  // The metadata nested more than 8 deep, and was dropped.
+  MetadataTooDeep;
+  // The recipient was the anonymous principal, and the notification was
+  // dropped.
+  AnonymousRecipient;
+  // The application does not publish this canister as one of its senders.
+  NotAuthorizedSender;
+  // `notification_sender` is unset or not a principal.
+  SenderUnset;
+  // The url was no path or `https://` url, or held whitespace, control
+  // characters or bidi overrides. It was fixed, or dropped where it could
+  // not be.
+  UrlInvalid;
+  // `expires_in` was less than five minutes, and was raised to five
+  // minutes.
+  ExpiryTooSoon;
 };
 // What became of the notifications an app labelled with one funnel name.
 type Funnel = record { name : text; counts : Counts };
 type Message = record { at : nat64; from : principal; "text" : text };
+// Counts, and the funnel names the app chose. Nothing a recipient wrote or
+// who they are, so an app whose funnel names are fit to publish can expose it
+// as it is. The errors behind the counts are in [`crate::recent_errors`].
 type Metrics = record {
+  // What keeps notifications in the outbox now, and since when.
   misconfigured : opt MisconfiguredSince;
   // Up to 720 buckets, oldest first. Hours with no traffic are absent.
   hours : vec Bucket;

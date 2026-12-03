@@ -1,0 +1,39 @@
+name: End-to-end
+
+# Both libraries' test apps against the latest Internet Identity release. Daily
+# as well, so a new release that breaks them shows up without a commit here.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  pocketic:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: e2e
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: e2e
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: caffeinelabs/setup-mops@v1
+      - name: Fetch the latest Internet Identity release and build the test apps
+        run: ./prepare.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test -- --nocapture

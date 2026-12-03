@@ -1,0 +1,47 @@
+// What both test apps answer, the Rust one and the Motoko one alike.
+type Value = variant {
+  Blob : blob;
+  Text : text;
+  Nat : nat;
+  Int : int;
+  Array : vec Value;
+  Map : vec record { text; Value };
+};
+
+type Content = record {
+  title : text;
+  body : opt text;
+  url : opt text;
+  metadata : opt vec record { text; Value };
+  dismissed : bool;
+};
+
+// An error the library handed to the app's handler.
+type Report = record { kind : text; value : opt text };
+
+type Status = record {
+  // Notifications waiting for Internet Identity to accept them.
+  backlog : nat64;
+  // What keeps them waiting: origin, sender, not_authorized_sender or
+  // not_listed_frontend.
+  misconfigured : opt text;
+  // Sends not queued because their recipient is paused, over every hour.
+  paused : nat64;
+};
+
+service : {
+  // Sends `to` a notification with this key, title and body, linking to /inbox.
+  send : (to : principal, key : text, title : text, body : opt text) -> ();
+  // As `send` without a body, held `delay_seconds` before it goes out.
+  send_held : (to : principal, key : text, title : text, delay_seconds : nat64) -> ();
+  dismiss : (to : principal, key : text) -> ();
+  // Ends the pause a refusal put `to` in.
+  resume : (to : principal) -> ();
+  status : () -> (Status) query;
+  // The errors the handler kept, oldest first. The handler traps on one whose
+  // value starts with `trap`, and keeps nothing of it.
+  handled : () -> (vec Report) query;
+  _internet_identity_notification_content : (nat64) -> (opt Content) query;
+  _internet_identity_notification_received : (nat64) -> ();
+  _internet_identity_notification_opened : (nat64) -> ();
+};

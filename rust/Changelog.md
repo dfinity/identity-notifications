@@ -2,8 +2,9 @@
 
 ## Next
 
-* Breaking change: `Memories` has a new field, `state`, a fourth memory the
-  library keeps its storage format and counters in. A canister upgrading from
+* Breaking change: `Memories` has two new fields: `state`, the memory the
+  library keeps its storage format and counters in, and `pauses`, the
+  recipients it pauses. A canister upgrading from
   0.1.x starts with an empty outbox and empty metrics: notifications still
   queued are dropped, nothing is migrated, and nothing traps. `misconfigured`
   and the learned batch limit start over on every upgrade.
@@ -76,13 +77,77 @@
   notification counted as dropped when it expired, as if no channel had shown
   it.
 
+* `send` checks every field and fixes what does not fit rather than refusing
+  the notification: a title is one line of at most 128 characters, a body at
+  most 1024, a url at most 2048, a funnel at most 64, longer text is cut
+  without an ellipsis of its own (the system showing it adds one), and control
+  characters and bidi overrides are removed from every text field. Line
+  breaks, Unicode's line and paragraph separators included, become spaces in a
+  title and `\n` in a body. A blank title goes out blank. These bound what one
+  call can store, so code that passes user input straight through cannot push
+  other notifications out with one large body.
+* `forget_funnel` cleans the name it is given as `send` cleans a funnel, so
+  the name the app sent finds its row.
+* A `url` is best given as a path, such as `/chats/7`: the library stores it
+  and puts `notification_origin` in front of it when a device pulls the
+  content, so the app never needs its own origin, and queued notifications
+  follow a switch between frontends of one derivation origin. An absolute url
+  on `notification_origin` is stored as its path, `chats/7` is read as
+  `/chats/7`, and spaces and characters that are not ASCII are
+  percent-encoded. An absolute `https://` url elsewhere is kept; any other
+  scheme, or `//host`, is dropped, so a tap opens the app's root.
+* Breaking change: `Notification::body` is an `Option<String>`, and so is
+  `Content::body`, `opt text` in the candid, so a worker passes no body rather
+  than an empty one.
+* Breaking change: `Notification::expires_at`, an instant, is now
+  `expires_in`, a `std::time::Duration` from when the notification goes out.
+  Unset is the default hour, less than five minutes is raised to five
+  minutes, and more than a day is cut to a day.
+* Metadata nested more than 8 deep is dropped on its own, and the rest of the
+  notification is sent; the whole notification was dropped.
+* A notification for the anonymous principal is dropped, and counted.
+* Breaking change: `metrics()` reports errors. `Bucket` has `errors`, how often
+  each `ErrorKind` happened in that hour, and `recent_errors()` returns the
+  last 50 as `ErrorSeen`, newest first, an exact repeat updating its entry. They
+  cover input `send` fixed, refusals and failed calls to Internet Identity, the
+  configuration problems `misconfigured` reports, now counted once per attempt,
+  and notifications lost without any channel showing them. `metrics()` holds
+  counts and the funnel names the app chose, so an app can expose it publicly
+  once those names are fit to publish; `recent_errors()` holds user data, and is
+  for the app's operators alone.
+* A notification can be held before it goes out: `Notification::delay`, a
+  `Duration` counted from the send, parks it until then, and `dismiss` deletes
+  it while it is held. Its `expires_in` counts from when it goes out. An app uses it to give a recipient who is looking at the
+  app time to read a message before their other devices are notified. More
+  than an hour is cut to an hour, counted as `ErrorKind::DelayTooLong`. A
+  resend under the same key before it goes out replaces the content and goes
+  out at the earlier of the two times, so it never postpones one.
+* A recipient Internet Identity refuses, with no channel or no such recipient,
+  is paused, and that notification is dropped. A send to a paused recipient is
+  not queued, and counts only `Counts.paused`. The pause lasts ten minutes
+  after the first refusal, doubles every four days the recipient stays
+  unreachable, and reaches a day after about a month; the next send after it
+  tests the recipient again. A notification Internet Identity accepts ends the
+  pause, and so does `resume(recipient)`. Up to a million recipients are
+  paused at once; past that, the pause that ends soonest makes room.
+* A resend never moves a notification before a time Internet Identity's answer
+  set: a retry it asked for, or the minute's wait after it refused the
+  application's configuration.
+* Breaking change: `init` takes a third argument, `on_error`, a function called
+  with each error from the library's own timer, never inside `send`. At most
+  100 reports wait for it. `None` keeps to `metrics()`.
+
 ### Upgrading from 0.1
 
-1. Pass a fourth `MemoryId`, one nothing else in the canister uses, as
-   `Memories.state`.
+1. Pass two more `MemoryId`s, ones nothing else in the canister uses, as
+   `Memories.state` and `Memories.pauses`, and `None`, or an error handler, as `init`'s third
+   argument.
 2. Handle `Misconfigured::NotListedFrontend` in any `match` that names every
    variant.
-3. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
+3. Wrap each notification's `body` in `Some`, replace `expires_at` with
+   `expires_in`, and give `url` as a path where it is on the app's own
+   frontend.
+4. Nothing to migrate: on the upgrade the outbox and the metrics start empty,
    notifications still queued are dropped, and nothing traps.
 
 ## 0.1.2

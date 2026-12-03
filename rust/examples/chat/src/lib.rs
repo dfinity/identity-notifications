@@ -161,7 +161,7 @@ fn post(id: &str, from: Principal, text: String) {
             member,
             Notification {
                 title: title(id, from),
-                body: text.clone(),
+                body: Some(text.clone()),
                 url: Some(format!("https://chat.example.com/c/{id}")),
                 // Names what this is about, so the next message updates this
                 // notification rather than stacking another beside it.
@@ -250,7 +250,9 @@ fn open_notifications() {
                 content: MemoryId::new(11),
                 metrics: MemoryId::new(12),
                 state: MemoryId::new(13),
+                pauses: MemoryId::new(14),
             },
+            None,
         )
     });
 }

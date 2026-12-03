@@ -11,11 +11,12 @@ notifications.send<system>(
   recipient,
   {
     title = "New message";
-    body = text;
-    url = ?("https://chat.example.com/chats/" # caller.toText());
+    body = ?text;
+    url = ?("/chats/" # caller.toText());
     key = ?("chat-" # caller.toText());
     urgency = null;
-    expiresAt = null;
+    expiresIn = null;
+    delay = null;
     funnel = null;
     metadata = null;
   },
@@ -29,16 +30,16 @@ notifications::send(
     recipient,
     Notification {
         title: "New message".into(),
-        body: text,
-        url: Some(format!("https://chat.example.com/chats/{from}")),
+        body: Some(text),
+        url: Some(format!("/chats/{from}")),
         key: Some(format!("chat-{from}")),
         ..Default::default()
     },
 );
 ```
 
-- **[motoko/](motoko/README.md)** — the Mops package, for a Motoko canister.
-- **[rust/](rust/README.md)** — the crate, for a Rust canister.
+- **[motoko/](motoko/README.md)**: the Mops package, for a Motoko canister.
+- **[rust/](rust/README.md)**: the crate, for a Rust canister.
 
 Same surface, same behaviour. See [Releasing.md](Releasing.md) for how each is
 released.

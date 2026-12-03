@@ -13,6 +13,7 @@ import Text "mo:core/Text";
 import Time "mo:core/Time";
 import Ids "Ids";
 import LaneQueue "LaneQueue";
+import Pauses "Pauses";
 import Metrics "Metrics";
 import Types "../Types";
 
@@ -63,14 +64,20 @@ module {
     /// it takes afterwards is counted in.
     queuedHour : Time.Time;
     /// The funnel its app named, or none.
-    funnel : ?Text
+    funnel : ?Text;
+    /// The time Internet Identity's answer said to wait for, zero for none: a
+    /// retry it asked for, or the wait after it refused the application's
+    /// configuration. Neither a resend nor its expiry moves the notification
+    /// before it.
+    var iiHoldUntil : Time.Time
   };
 
   /// The app's own text, held until a channel pulls it or it expires. Whether
   /// it was dismissed is on its entry.
   public type Stored = {
     title : Text;
-    body : Text;
+    body : ?Text;
+    /// A path on `notification_origin`, or an absolute url elsewhere.
     url : ?Text;
     metadata : ?[(Text, Types.Value)]
   };
@@ -101,6 +108,8 @@ module {
     /// first and the soonest to expire within it, then accepted entries and
     /// those a channel has shown, the soonest to expire first.
     evictable : Map.Map<EvictionKey, Entry>;
+    /// The recipients Internet Identity refused, each paused for a while.
+    pauses : Pauses.State;
     var bytes : Nat;
     var queued : Nat
   };
@@ -113,16 +122,10 @@ module {
     entries = Map.empty<Nat64, Entry>();
     inFlight = Set.empty<Nat64>();
     evictable = Map.empty<EvictionKey, Entry>();
+    pauses = Pauses.empty();
     var bytes = 0;
     var queued = 0
   };
-
-  /// How deep a notification's `metadata` may nest: a value in the map is one
-  /// level, and each `#Array` or `#Map` it holds adds one. Eight levels hold
-  /// more structure than a service worker's data for one notification needs,
-  /// and keep the recursion that measures a value shallow, so no metadata an
-  /// app passes can exhaust the stack of the call that sends it.
-  public let METADATA_DEPTH_LIMIT : Nat = 8;
 
   public func lane(urgency : ?Types.Urgency) : Nat = switch urgency {
     case (?#high) 0;
@@ -131,12 +134,11 @@ module {
     case (?#veryLow) 3
   };
 
-  /// Adds a notification, or replaces the one its key already names. One
-  /// without a key takes `keylessId`. `null` when the capacity ceiling refused
-  /// it, in which case nothing was evicted and a notification it would have
-  /// replaced is as it was, or when its metadata nests deeper than
-  /// `METADATA_DEPTH_LIMIT`. The caller sweeps first, and counts what that
-  /// finds. What was evicted to make room and no channel
+  /// Adds a notification, already normalized, to expire at `expiresAt`, or
+  /// replaces the one its key already names. One without a key takes
+  /// `keylessId`. `null` when the capacity ceiling refused it, in which case
+  /// nothing was evicted and a notification it would have replaced is as it
+  /// was. What was evicted to make room and no channel
   /// showed comes back as `lost`, whether Internet Identity took it or not and
   /// whether or not the app dismissed it.
   public func add(
@@ -144,14 +146,10 @@ module {
     recipient : Principal,
     notification : Types.Notification,
     keylessId : Nat64,
-    defaultExpiry : Time.Time,
+    expiresAt : Time.Time,
     capacityBytes : Nat,
     now : Time.Time
   ) : ?Added {
-    switch (notification.metadata) {
-      case (?metadata) if (not fitsDepth(metadata, METADATA_DEPTH_LIMIT)) return null;
-      case null {}
-    };
 
     let id = switch (notification.key) {
       case (?key) Ids.keyed(recipient, key);
@@ -185,11 +183,6 @@ module {
     self.content.add(Nat64.compare, id, content);
     self.bytes += size;
     self.bytes -= oldSize;
-
-    let expiresAt = switch (notification.expiresAt) {
-      case (?at) at;
-      case null defaultExpiry
-    };
 
     var hasEarlierDelivery = false;
     switch (self.entries.get(Nat64.compare, id)) {
@@ -232,7 +225,8 @@ module {
       var dismissed = false;
       hasEarlierDelivery;
       queuedHour = now - (now % HOUR);
-      funnel = notification.funnel
+      funnel = notification.funnel;
+      var iiHoldUntil = 0
     };
     self.entries.add(Nat64.compare, id, entry);
     place(self, entry, #waiting, now);
@@ -270,6 +264,29 @@ module {
     null
   };
 
+  /// Internet Identity cannot reach the recipient: they are paused, and this
+  /// notification is given up on, and what that comes to is the caller's to
+  /// count. One the app dismissed is retired, and its cancellation is no
+  /// drop. The refusal is about the recipient, so they are paused even where
+  /// a resend has since replaced the notification, which then stands, unless
+  /// the app resumed them while the batch was out: `isStillOut` is false.
+  public func refuse(self : State, entry : Entry, now : Time.Time, isStillOut : Bool) : ?Metrics.Event {
+    if (isStillOut) self.pauses.refuse(entry.recipient, now);
+    if (not isOutWithBatch(self, entry.id)) return null;
+    if (entry.dismissed) {
+      retire(self, entry);
+      return null
+    };
+    ?giveUp(self, entry)
+  };
+
+  /// Whether a send to `recipient` at `now` is not queued, since Internet
+  /// Identity refused them recently.
+  public func isPaused(self : State, recipient : Principal, now : Time.Time) : Bool = self.pauses.isPaused(recipient, now);
+
+  /// Ends the recipient's pause.
+  public func resume(self : State, recipient : Principal) = self.pauses.resume(recipient);
+
   /// No attempt is left, or none could be made before the notification
   /// expires. A receipt or an open is evidence a channel showed it,
   /// so Internet Identity took one of its attempts and the reply was lost: it
@@ -286,19 +303,37 @@ module {
 
   /// Internet Identity asked for this one later, or the application's
   /// configuration refused its batch. Not a refusal of the notification, so it
-  /// does not spend the second attempt, and it waits until the retry time. A
-  /// retry at or past its expiry could not be made, so it is given up on now,
-  /// and what that comes to is the caller's to count. One the app dismissed is
-  /// not tried again: Internet Identity does not have it, so it is retired.
+  /// does not spend the second attempt, and it waits until the retry time,
+  /// which a resend does not move earlier. A retry at or past its expiry could
+  /// not be made, so it is given up on now, and what that comes to is the
+  /// caller's to count. One the app dismissed is not tried again: Internet
+  /// Identity does not have it, so it is retired. Where a resend has replaced
+  /// it meanwhile, the replacement waits until the retry time instead, with its
+  /// own content.
   public func defer(self : State, entry : Entry, retryAfter : Time.Time) : ?Metrics.Event {
-    if (not isOutWithBatch(self, entry.id)) return null;
+    if (not isOutWithBatch(self, entry.id)) {
+      holdReplacement(self, entry.id, retryAfter);
+      return null
+    };
     if (entry.dismissed) {
       retire(self, entry);
       return null
     };
     if (retryAfter >= entry.expiresAt) return ?giveUp(self, entry);
+    entry.iiHoldUntil := retryAfter;
     place(self, entry, #parked, retryAfter);
     null
+  };
+
+  /// Holds the notification a resend queued under `id` until `until`, which
+  /// Internet Identity's answer to the one it replaced set, no earlier than it
+  /// already was and no later than its expiry. Its content and window stay its
+  /// own.
+  func holdReplacement(self : State, id : Nat64, until : Time.Time) {
+    let ?live = self.entries.get(Nat64.compare, id) else return;
+    if (isOutWithBatch(self, id) or not queued(live.stage)) return;
+    live.iiHoldUntil := Int.max(live.iiHoldUntil, until);
+    place(self, live, #parked, Int.max(live.dueAt, Int.min(until, live.expiresAt)))
   };
 
   /// Nothing was enqueued; the entry goes back unchanged, or, where the app
@@ -307,6 +342,34 @@ module {
     if (not isOutWithBatch(self, entry.id)) return;
     if (entry.dismissed) return retire(self, entry);
     place(self, entry, #waiting, now)
+  };
+
+  /// When a notification that is not with Internet Identity yet is due to
+  /// go: a time already passed for one waiting, its turn for one parked.
+  public func pendingDueAt(self : State, id : Nat64) : ?Time.Time {
+    let ?entry = self.entries.get(Nat64.compare, id) else return null;
+    if (isOutWithBatch(self, id) or not queued(entry.stage)) return null;
+    ?entry.dueAt
+  };
+
+  /// The time Internet Identity's answer said a notification not with it yet
+  /// waits for, which a resend does not move it before.
+  public func iiHoldUntil(self : State, id : Nat64) : ?Time.Time {
+    let ?entry = self.entries.get(Nat64.compare, id) else return null;
+    if (isOutWithBatch(self, id) or not queued(entry.stage) or entry.iiHoldUntil == 0) return null;
+    ?entry.iiHoldUntil
+  };
+
+  /// Makes a notification that is not with Internet Identity yet due at
+  /// `dueAt`, or at its expiry where that comes first, as it can under a hold
+  /// from Internet Identity: waiting where that is not after `now`, else
+  /// parked as a retry is, so the flush that wakes for parked entries sends it
+  /// then, or counts it expired unsent.
+  public func reschedule(self : State, id : Nat64, dueAt : Time.Time, now : Time.Time) {
+    let ?entry = self.entries.get(Nat64.compare, id) else return;
+    if (isOutWithBatch(self, id) or not queued(entry.stage)) return;
+    let at = Int.min(dueAt, entry.expiresAt);
+    if (at <= now) place(self, entry, #waiting, at) else place(self, entry, #parked, at)
   };
 
   /// Returns parked entries to their lanes once they are due.
@@ -473,9 +536,9 @@ module {
   /// own rather than one for an attempt a resend has since replaced.
   func isOutWithBatch(self : State, id : Nat64) : Bool = self.inFlight.contains(Nat64.compare, id);
 
-  /// When the second attempt a refusal earns is made: late enough to leave the
-  /// user most of the window to sign in or turn notifications on, early enough
-  /// that a five-minute notification still gets the attempt.
+  /// When the second attempt after a failed call is made: late enough to leave
+  /// Internet Identity most of the window to recover, early enough that a
+  /// five-minute notification still gets the attempt.
   func retryAt(now : Time.Time, expiresAt : Time.Time) : Time.Time {
     if (expiresAt <= now) return now;
     now + (expiresAt - now) * 2 / 3
@@ -624,7 +687,9 @@ module {
 
   /// What content costs in the canister's memory, which holds its text as
   /// UTF-8.
-  func sizeOf(content : Stored) : Nat = bytesOf(content.title) + bytesOf(content.body) + (
+  func sizeOf(content : Stored) : Nat = bytesOf(content.title) + (
+    switch (content.body) { case (?b) bytesOf(b); case null 0 }
+  ) + (
     switch (content.url) { case (?u) bytesOf(u); case null 0 }
   ) + (
     switch (content.metadata) { case (?m) sizeOfMap(m); case null 0 }
@@ -682,30 +747,6 @@ module {
   public func intBytes(int : Int) : Nat {
     let magnitude = if (int >= 0) Int.abs(int) else Int.abs(int + 1);
     natBytes(2 * magnitude)
-  };
-
-  /// Whether every value in a map nests no deeper than `levels`. Stops at the
-  /// limit rather than measuring the whole depth, so a value of any depth is
-  /// refused without recursing through it.
-  func fitsDepth(entries : [(Text, Types.Value)], levels : Nat) : Bool {
-    for ((_, value) in entries.values()) {
-      if (not valueFitsDepth(value, levels)) return false
-    };
-    true
-  };
-
-  func valueFitsDepth(value : Types.Value, levels : Nat) : Bool {
-    if (levels == 0) return false;
-    switch value {
-      case (#Blob(_) or #Text(_) or #Nat(_) or #Int(_)) true;
-      case (#Array(values)) {
-        for (item in values.values()) {
-          if (not valueFitsDepth(item, levels - 1)) return false
-        };
-        true
-      };
-      case (#Map(entries)) fitsDepth(entries, levels - 1)
-    }
   };
 
   func bytesOf(text : Text) : Nat = text.encodeUtf8().size()
