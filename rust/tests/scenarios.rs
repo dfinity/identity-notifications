@@ -551,6 +551,35 @@ fn a_refusal_without_a_resume_pauses_again() {
 }
 
 #[test]
+fn a_resend_expiring_before_iis_retry_time_expires_unsent_then() {
+    let mut world = World::new(10);
+    world.reachable(user(0));
+    let lasting = Notification {
+        expires_in: Some(Duration::from_secs(60 * 60)),
+        ..message("m", None)
+    };
+    world.send(user(0), lasting, HOUR);
+    let batch = take_batch(&mut world, HOUR);
+    let retry_after = HOUR + 30 * MINUTE;
+    let outcome = answered(&batch, ii::NotAcceptedReason::Deferred { retry_after });
+    flush::apply(&mut world.store, batch, outcome, HOUR);
+
+    let short = Notification {
+        expires_in: Some(Duration::from_secs(5 * 60)),
+        ..message("m", None)
+    };
+    world.send(user(0), short, HOUR + 1);
+    let expiry = HOUR + 1 + 5 * MINUTE;
+
+    assert_eq!(world.store.next_due(), Some(expiry));
+    assert_eq!(world.flush(expiry).sent, 0, "expired, not sent");
+    assert_eq!(world.dropped(), 1);
+    let id = identity_notifications::internal::ids::keyed(user(0), "m");
+    assert_eq!(world.store.content_of(id, expiry), None, "its content gone");
+    assert_eq!(world.store.backlog(), 0);
+}
+
+#[test]
 fn a_resend_still_shortens_a_retry_after_a_failed_call() {
     let mut world = World::new(10);
     world.reachable(user(0));

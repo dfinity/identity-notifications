@@ -361,12 +361,15 @@ module {
   };
 
   /// Makes a notification that is not with Internet Identity yet due at
-  /// `dueAt`: waiting where that is not after `now`, else parked as a retry
-  /// is, so the flush that wakes for parked entries sends it then.
+  /// `dueAt`, or at its expiry where that comes first, as it can under a hold
+  /// from Internet Identity: waiting where that is not after `now`, else
+  /// parked as a retry is, so the flush that wakes for parked entries sends it
+  /// then, or counts it expired unsent.
   public func reschedule(self : State, id : Nat64, dueAt : Time.Time, now : Time.Time) {
     let ?entry = self.entries.get(Nat64.compare, id) else return;
     if (isOutWithBatch(self, id) or not queued(entry.stage)) return;
-    if (dueAt <= now) place(self, entry, #waiting, dueAt) else place(self, entry, #parked, dueAt)
+    let at = Int.min(dueAt, entry.expiresAt);
+    if (at <= now) place(self, entry, #waiting, at) else place(self, entry, #parked, at)
   };
 
   /// Returns parked entries to their lanes once they are due.

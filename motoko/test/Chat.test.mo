@@ -529,6 +529,29 @@ do {
   assert w.outbox.backlog() == 0
 };
 
+// A resend expiring before the retry time Internet Identity asked for expires
+// unsent at its expiry, and its content goes then.
+do {
+  let w = world(10);
+  reachable(w, user(0));
+  send(w, user(0), message("m", null, ?#minutes(60)), HOUR);
+  w.outbox.promote(HOUR);
+  let batch = w.outbox.take(10);
+  let retryAfter = HOUR + 30 * MINUTE;
+  Flush.apply(w.outbox, w.pipeline, batch, answered(batch, #Deferred { retry_after = Int.abs(retryAfter).toNat64() }), HOUR, noErrors, everyoneOut);
+
+  send(w, user(0), message("m", null, ?#minutes(5)), HOUR + 1);
+  let expiry = HOUR + 1 + 5 * MINUTE;
+
+  assert w.outbox.nextDue() == ?expiry;
+  assert flush(w, expiry).sent == 0;
+  switch (w.outbox.contentOf(Ids.keyed(user(0), "m"), expiry)) {
+    case null {};
+    case (?_) assert false
+  };
+  assert w.outbox.backlog() == 0
+};
+
 // A resend still shortens the retry after a failed call.
 do {
   let w = world(10);

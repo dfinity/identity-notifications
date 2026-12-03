@@ -569,8 +569,10 @@ impl Store {
     }
 
     /// Makes a notification that is not with Internet Identity yet due at
-    /// `due_at`: waiting where that is not after `now`, else parked as a retry
-    /// is, so the flush that wakes for parked entries sends it then.
+    /// `due_at`, or at its expiry where that comes first, as it can under a
+    /// hold from Internet Identity: waiting where that is not after `now`, else
+    /// parked as a retry is, so the flush that wakes for parked entries sends
+    /// it then, or counts it expired unsent.
     pub fn reschedule(&mut self, id: NotificationId, due_at: u64, now: u64) {
         let Some((slot, mut entry)) = self.entry_of(id) else {
             return;
@@ -578,7 +580,7 @@ impl Store {
         if slot.kind != keys::WAITING && slot.kind != keys::PARKED {
             return;
         }
-        entry.due_at = due_at;
+        entry.due_at = due_at.min(entry.expires_at);
         if entry.due_at <= now {
             self.place(entry, keys::WAITING, entry.expires_at);
         } else {
